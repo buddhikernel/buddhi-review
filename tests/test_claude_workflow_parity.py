@@ -116,18 +116,23 @@ def test_checkout_uses_the_pr_head_ref() -> None:
     assert ref.startswith("refs/pull/"), f"checkout ref is not the PR head: {ref!r}"
 
 
-def test_model_is_the_opus_alias_not_a_pinned_literal() -> None:
-    """``--model opus`` uses the ALIAS, which auto-resolves to the latest Opus,
-    so the reviewer tracks new Opus releases without a workflow edit. Guard
-    against a regression to a pinned ``claude-opus-4-*`` literal."""
+def test_model_is_the_sonnet_alias_not_a_pinned_literal() -> None:
+    """``--model sonnet`` uses the ALIAS, which auto-resolves to the latest Sonnet,
+    so the reviewer tracks new Sonnet releases without a workflow edit. Guard
+    against a regression to a pinned ``claude-sonnet-*`` or ``claude-opus-4-*``
+    literal."""
     args = _claude_args()
-    assert _model(args) == "opus", _model(args)
-    # Intentionally scoped to `claude-opus-4` (the current Opus family literal).
-    # A broader `claude-\d` would false-positive on legacy names like `claude-3-opus`
-    # that could appear in unrelated args; the regression risk is specifically
-    # someone pinning the Claude-4 Opus model id instead of the `opus` alias.
+    assert _model(args) == "sonnet", _model(args)
+    # Intentionally scoped to `claude-opus-4` (the current Opus family literal)
+    # and `claude-sonnet-`. A broader `claude-\d` would false-positive on legacy
+    # names like `claude-3-opus` that could appear in unrelated args; the
+    # regression risk is specifically someone pinning a versioned model id
+    # instead of the `sonnet` alias.
     assert not re.search(r"claude-opus-4", args), (
-        "claude_args pins a versioned Opus literal — use the `opus` alias"
+        "claude_args pins a versioned Opus literal — use the `sonnet` alias"
+    )
+    assert not re.search(r"claude-sonnet-", args), (
+        "claude_args pins a versioned Sonnet literal — use the `sonnet` alias"
     )
 
 
