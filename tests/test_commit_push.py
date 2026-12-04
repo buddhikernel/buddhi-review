@@ -1,4 +1,5 @@
 """Per-round commit/push with the test gate that asks before a red push."""
+import os
 import subprocess
 import textwrap
 
@@ -70,7 +71,7 @@ def test_no_suite_skips_loudly(monkeypatch, tmp_path):
 # The `shlex`-vs-`&&` bug: `shlex.split("npm ci && npm test")` yields a literal
 # "&&" token that execvp hands to npm as an argument, so the suite never runs and
 # the gate is vacuously green/red on the wrong thing. Any command carrying shell
-# syntax must run via `bash -lc`; a bare command stays a plain argv (scopable).
+# syntax must run via `bash -c`; a bare command stays a plain argv (scopable).
 
 
 class TestSplitTestCommand:
@@ -85,8 +86,8 @@ class TestSplitTestCommand:
         "CI=true npm test",            # leading VAR=val prefix
         "cd frontend && vitest run",   # cd step
     ])
-    def test_shell_syntax_forces_bash_lc(self, command):
-        assert commit_push._split_test_command(command) == ["bash", "-lc", command]
+    def test_shell_syntax_forces_bash_c(self, command):
+        assert commit_push._split_test_command(command) == ["bash", "-c", command]
 
     @pytest.mark.parametrize("command", [
         "jest > report.txt",           # stdout redirect
@@ -99,13 +100,13 @@ class TestSplitTestCommand:
         "python <<EOF",                # heredoc
         "pytest\nsecond line",         # newline
     ])
-    def test_extended_shell_syntax_forces_bash_lc(self, command):
+    def test_extended_shell_syntax_forces_bash_c(self, command):
         # Beyond &&/||/|/; — redirection, expansion, subshell, background, heredoc,
         # and a newline are all shell syntax execvp can't honour, so they run via
-        # bash -lc, never a shlex.split that hands the raw metacharacter to the
+        # bash -c, never a shlex.split that hands the raw metacharacter to the
         # runner (the same bug class the && fix addresses, just a wider operator
         # set). This set must stay identical to the reference implementation's.
-        assert commit_push._split_test_command(command) == ["bash", "-lc", command]
+        assert commit_push._split_test_command(command) == ["bash", "-c", command]
 
     @pytest.mark.parametrize("command,argv", [
         ("mocha test/**/*.spec.js", ["mocha", "test/**/*.spec.js"]),  # glob left literal
@@ -128,9 +129,28 @@ class TestSplitTestCommand:
     def test_malformed_quote_never_raises(self):
         # An unbalanced quote makes shlex.split raise ValueError; the resolver must
         # NOT let it escape (the gate's never-raises contract). It falls back to
-        # bash -lc, so the malformed command becomes a clean red gate, not a crash.
+        # bash -c, so the malformed command becomes a clean red gate, not a crash.
         cmd = commit_push._split_test_command("pytest 'unbalanced")  # must not raise
-        assert cmd == ["bash", "-lc", "pytest 'unbalanced"]
+        assert cmd == ["bash", "-c", "pytest 'unbalanced"]
+
+    def test_shell_command_runs_the_activated_tool(self, tmp_path):
+        """A shell-syntax command runs the tool the customer's activated virtual
+        environment (or pyenv / nvm) put first on PATH. A login shell would run
+        the system profile first, which on macOS puts the system folders ahead
+        of it; so on the old `bash -lc` argv this fails on macOS only."""
+        venv = tmp_path / "venv" / "bin"
+        venv.mkdir(parents=True)
+        fake = venv / "python3"
+        fake.write_text("#!/bin/sh\necho FAKE-VENV\n")
+        fake.chmod(0o755)
+        home = tmp_path / "home"
+        home.mkdir()
+        argv = commit_push._split_test_command("python3 -c 'print(1)' && true")
+        env = {**os.environ, "HOME": str(home),
+               "PATH": f"{venv}{os.pathsep}{os.environ.get('PATH', '')}"}
+        out = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True,
+                             text=True, timeout=60)
+        assert out.stdout.strip() == "FAKE-VENV"
 
     @pytest.mark.parametrize("command", ["", "   "])
     def test_blank_is_not_shell_and_splits_empty(self, command):
@@ -140,14 +160,14 @@ class TestSplitTestCommand:
 
 class TestResolveTestCommand:
     """The resolver: env → per-repo → global → auto-detect, with a shell-operator
-    command wrapped as `bash -lc` and a bare command split to argv."""
+    command wrapped as `bash -c` and a bare command split to argv."""
 
-    def test_env_shell_operator_runs_via_bash_lc(self, monkeypatch, tmp_path):
+    def test_env_shell_operator_runs_via_bash_c(self, monkeypatch, tmp_path):
         # The real shlex-vs-&& executor bug: a `&&` command MUST NOT be shlex-split
-        # (that yields a literal "&&" arg); it runs through `bash -lc`.
+        # (that yields a literal "&&" arg); it runs through `bash -c`.
         monkeypatch.setenv("BUDDHI_TEST_COMMAND", "npm ci && npm test")
         cmd = commit_push.resolve_test_command(str(tmp_path))
-        assert cmd == ["bash", "-lc", "npm ci && npm test"]
+        assert cmd == ["bash", "-c", "npm ci && npm test"]
         assert "&&" not in cmd[:-1]                        # never a bare "&&" argv token
 
     def test_env_bare_command_splits_to_argv(self, monkeypatch, tmp_path):
@@ -205,7 +225,7 @@ class TestResolveTestCommand:
         assert commit_push.resolve_test_command(str(tmp_path), "acme/webapp") == \
             ["go", "test", "./..."]
 
-    def test_per_repo_shell_command_runs_via_bash_lc(self, tmp_path, monkeypatch):
+    def test_per_repo_shell_command_runs_via_bash_c(self, tmp_path, monkeypatch):
         cfg = tmp_path / "config.yaml"
         cfg.write_text(textwrap.dedent("""\
             repos:
@@ -214,7 +234,7 @@ class TestResolveTestCommand:
         """))
         monkeypatch.setenv("BUDDHI_CONFIG", str(cfg))
         assert commit_push.resolve_test_command(str(tmp_path), "acme/webapp") == \
-            ["bash", "-lc", "npm ci && npm test"]
+            ["bash", "-c", "npm ci && npm test"]
 
     def test_configured_command_beats_autodetect(self, tmp_path, monkeypatch):
         # A `tests/` dir is present, but an explicit command still wins — otherwise a
@@ -231,10 +251,10 @@ class TestResolveTestCommand:
         # exactly as before this seam existed.
         assert commit_push.resolve_test_command(str(tmp_path)) is None
 
-    def test_detected_ci_command_with_operator_reaches_bash_lc(self, tmp_path, monkeypatch):
+    def test_detected_ci_command_with_operator_reaches_bash_c(self, tmp_path, monkeypatch):
         # End-to-end regression for the ORIGINAL bug: the wizard's own detector emits
         # "npm ci && npm test" for a package-lock'd Node repo; persisted as the
-        # per-repo test_command it must reach the gate as a `bash -lc` argv, never a
+        # per-repo test_command it must reach the gate as a `bash -c` argv, never a
         # shlex.split that hands npm a literal "&&".
         (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
         (tmp_path / "package-lock.json").write_text("{}")
@@ -245,7 +265,7 @@ class TestResolveTestCommand:
         cfg.write_text(f'repos:\n  acme/webapp:\n    test_command: "{detected}"\n')
         monkeypatch.setenv("BUDDHI_CONFIG", str(cfg))
         assert commit_push.resolve_test_command(str(tmp_path), "acme/webapp") == \
-            ["bash", "-lc", "npm ci && npm test"]
+            ["bash", "-c", "npm ci && npm test"]
 
 
 class TestGateConsumesResolvedCommand:
@@ -258,13 +278,13 @@ class TestGateConsumesResolvedCommand:
             return subprocess.CompletedProcess(list(argv), rc, "", "")
         return run
 
-    def test_shell_operator_command_runs_via_bash_lc(self, monkeypatch, tmp_path):
+    def test_shell_operator_command_runs_via_bash_c(self, monkeypatch, tmp_path):
         monkeypatch.setenv("BUDDHI_TEST_COMMAND", "npm ci && npm test")
         cmds = []
         status, _ = commit_push.run_test_gate(
             str(tmp_path), run=self._capture_run(cmds), notice=_silent_notice)
         assert status == "green"
-        assert cmds == [["bash", "-lc", "npm ci && npm test"]]
+        assert cmds == [["bash", "-c", "npm ci && npm test"]]
 
     def test_bare_command_runs_as_plain_argv(self, monkeypatch, tmp_path):
         monkeypatch.setenv("BUDDHI_TEST_COMMAND", "npx vitest run")
@@ -289,14 +309,14 @@ class TestGateConsumesResolvedCommand:
         assert status == "red"
 
     def test_malformed_command_reds_the_gate_never_raises(self, monkeypatch, tmp_path):
-        # An unbalanced quote resolves to `bash -lc <malformed>`; bash exits nonzero
+        # An unbalanced quote resolves to `bash -c <malformed>`; bash exits nonzero
         # → a clean RED gate. It must never raise out of run_test_gate.
         monkeypatch.setenv("BUDDHI_TEST_COMMAND", "pytest 'unbalanced")
         cmds = []
         status, _ = commit_push.run_test_gate(
             str(tmp_path), run=self._capture_run(cmds, rc=2), notice=_silent_notice)
         assert status == "red"
-        assert cmds == [["bash", "-lc", "pytest 'unbalanced"]]
+        assert cmds == [["bash", "-c", "pytest 'unbalanced"]]
 
 
 def test_commit_and_push_threads_repo_to_the_gate(monkeypatch, repo):

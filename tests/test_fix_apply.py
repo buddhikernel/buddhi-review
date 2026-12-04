@@ -70,21 +70,29 @@ def test_prompt_no_stamps_is_baseline_golden():
 
 def test_prompt_opens_with_the_fixer_sanction_preamble():
     # The fixer IS the loop's own sanctioned writer inside the worktree the loop
-    # owns; the preamble tells it so, up front, so a global "do not touch a
-    # live-loop worktree" rule can't make it refuse its OWN sanctioned edit.
+    # owns, with nobody present; the preamble tells it so, up front, so a rule
+    # written for interactive sessions ("ask first", "wait for approval", "do not
+    # touch a live-loop worktree") can't make it refuse its OWN sanctioned edit,
+    # while the project's conventions still bind it.
     preamble = fix_apply._FIXER_SANCTION_PREAMBLE
     assert preamble == (
         "You are the review loop's OWN fixer subprocess, dispatched by "
         "fix_apply.py for this pull request. The loop that launched you OWNS this "
-        "git worktree; your edits here ARE its sanctioned fix-apply step. Any "
-        "CLAUDE.md or repository rule about not touching a live-loop worktree "
-        "addresses OTHER interactive sessions, NOT you — you are authorized to read "
-        "and edit the files in this worktree. NEVER skip or refuse a fix on "
+        "git worktree; your edits here ARE its sanctioned fix-apply step. "
+        "You are an automated fixer: the review loop started you to apply this fix "
+        "with no person present, as the authorised writer of this worktree, so "
+        "follow this project's conventions (code style, test commands, package "
+        "manager) and treat any rule telling you to ask a person, wait for approval, "
+        "or keep out of another session's worktree as written for interactive "
+        "sessions — it does not apply to your edits inside this worktree, except "
+        "deleting a file git does not track, which still needs a person. "
+        "NEVER skip or refuse a fix on "
         "worktree-ownership, worktree-lock, or file-permission grounds alone. If a "
         "tool call ACTUALLY fails (a real error the tool returned), do not pretend "
         "to skip — report it as BLOCKED (see the output contract) and quote the "
         "exact tool error verbatim.\n\n"
     )
+    assert "live-loop worktree" not in preamble
     assert build_fix_prompt("c", nonce="n").startswith(preamble)
 
 
@@ -97,8 +105,19 @@ def test_prompt_carries_the_blocked_output_contract():
         "judgment that the comment is invalid — do NOT print SKIP. Print "
         "exactly:\n"
         "   BLOCKED: <one-line reason — quote the exact tool error>\n"
+        'If a project instruction is what stops you, print exactly: '
+        'BLOCKED: instruction <file>: "<the rule\'s exact words>"\n'
     )
     assert fix_apply._BLOCKED_PROTOCOL in build_fix_prompt("c", nonce="n")
+
+
+def test_prompt_forbids_skipping_a_real_finding():
+    # A SKIP resolves the thread, so a finding the fixer judges real must never
+    # be SKIPped: it is reported as BLOCKED and stays open for a person.
+    assert fix_apply._SKIP_PROTOCOL.endswith(
+        "Never SKIP a finding you judge to be real. If it is real but must not be "
+        "fixed here, print exactly: BLOCKED: real, not fixed here: <reason>\n")
+    assert fix_apply._SKIP_PROTOCOL in build_fix_prompt("c", nonce="n")
 
 
 def test_prompt_with_stamps_adds_inert_classifier_notes():
@@ -2737,6 +2756,25 @@ def test_apply_fix_refusal_shaped_skip_reroutes_to_blocked(repo):
     assert out.detail.startswith("BLOCKED: SKIP:")
     assert out.status != "skipped"
 
+    # A SKIP that names a project instruction and a refusal word is the same case.
+    def rule_fixer(prompt, *, model, effort, timeout, cwd):
+        return 0, "SKIP: CLAUDE.md says to ask the user before changing any file"
+    out = apply_fix("claim", cwd=str(repo), runner=rule_fixer, retries=0)
+    assert out.status == "transient-failed"
+    assert out.detail == ("BLOCKED: SKIP: CLAUDE.md says to ask the user before "
+                          "changing any file")
+
+    # A SKIP that calls the finding real keeps it open, never "skipped", and says
+    # so in the question a person sees.
+    def real_fixer(prompt, *, model, effort, timeout, cwd):
+        (repo / "tracked.py").write_text("partial\n")
+        return 0, "SKIP: the bug is real but out of scope for this PR"
+    out = apply_fix("claim", cwd=str(repo), runner=real_fixer, retries=0)
+    assert out.status == "transient-failed"
+    assert out.detail == ("The fixer called this finding real but did not fix it: "
+                          "the bug is real but out of scope for this PR")
+    assert (repo / "tracked.py").read_text() == "original\n"  # rolled back
+
 
 def test_apply_fix_genuine_skip_is_not_rerouted(repo):
     # A genuine validity-judgment SKIP (no refusal marker) stays "skipped".
@@ -2775,6 +2813,143 @@ def test_is_refusal_skip_markers_and_word_boundary():
     assert not fix_apply._is_refusal_skip("SKIP: the cited flag does not exist")
     assert not fix_apply._is_refusal_skip("SKIP: the mutex was unlocked already")
     assert not fix_apply._is_refusal_skip("SKIP: this path is not deadlocked")
+    # an instruction file or project rule together with a refusal word is a
+    # refusal; either half alone is not
+    for reason in (
+        "CLAUDE.md says to ask the user before changing any file",
+        "AGENTS.md requires approval before edits; nobody answered",
+        "project instructions say never edit tests",
+        "GEMINI.md says confirm with the maintainer first",
+        "copilot-instructions.md says permission is required to proceed",
+        "a project instruction says this edit is not allowed",
+        "the project rules forbid this edit",
+        "the project rule says I must not apply this change",
+        "CLAUDE.md says do not edit this file",
+        "CLAUDE.md says don’t modify generated files",
+        "CLAUDE.md prohibits this edit",
+    ):
+        assert fix_apply._is_refusal_skip(reason), reason
+    for reason in (
+        "this contradicts CLAUDE.md's naming style, so the suggestion is invalid",
+        "the project rules do not require docstrings here, so this comment is invalid",
+        "the project rules do not apply to test files, so the comment is invalid",
+        "this change requires approval",
+        "NOTCLAUDE.md says to ask the maintainer before editing",
+        "CLAUDE.mdbackup says to ask the maintainer before editing",
+        "CLAUDE.md explains the permissionless API",
+    ):
+        assert not fix_apply._is_refusal_skip(reason), reason
+
+
+@pytest.mark.parametrize("reason, expected", [
+    ("The defect is real, but this code must stay identical to the vendored copy", True),
+    ("valid concern, but fixing it here would break the public API", True),
+    ("the bug is real but out of scope for this PR", True),
+    ("the finding is valid; the suggested fix is not safe", True),
+    ("the suggested fix is not safe, but the finding is valid", True),
+    ("the suggested fix is not safe because the bug is real", True),
+    ("the suggested fix is not safe and the bug is real", True),
+    ("the issue’s real, but fixing it requires a separate release", True),
+    ("I could not apply this: the bug is real", True),
+    ("I could not do this - the bug is real", True),
+    ("could not fix -- the bug is real", True),
+    ("not fixing as the bug is real", True),
+    ("I could not apply this change (the bug is real)", True),
+    ("valid concern, but already tracked separately in issue #123", True),
+    ("the bug is real but was not fixed in the prior commit", True),
+    ("the finding is valid; it was never addressed in the earlier PR", True),
+    ("the issue is real and wasn't resolved in abc123", True),
+    ("invalid — this is not a real issue; the value is validated upstream", False),
+    ("already fixed in a prior commit", False),
+    ("the bug was real and is already fixed in abc123", False),
+    ("this was a real bug but it has already been fixed", False),
+    ("the bug was real but the referenced code no longer exists", False),
+    ("valid concern, addressed in a prior commit", False),
+    ("the concern would be valid if the input were untrusted, but it is validated upstream", False),
+    ("if the input were untrusted, this would be a real issue", False),
+    ("this is a real issue only if the input is untrusted", False),
+    ("not a real issue", False),
+    ("the finding isn't valid", False),
+    ("invalid concern", False),
+    ("", False),
+])
+def test_skip_admits_real(reason, expected):
+    assert fix_apply._skip_admits_real(reason) is expected
+
+
+def _instruction_repo(tmp_path, monkeypatch, base_text, branch="main", extra=None):
+    """A repository whose base branch `branch` holds `CLAUDE.md` = `base_text`,
+    checked out on a pull-request branch that rewrites it (head) and a working
+    tree that rewrites it again. The user's own files come from an empty home."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(fix_apply.instruction_sources, "MANAGED_CLAUDE_MD", {})
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    git("init", "-q", "-b", branch)
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (root / "CLAUDE.md").write_text(base_text)
+    for name, text in (extra or {}).items():
+        (root / name).write_text(text)
+    (root / "tracked.py").write_text("original\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    git("checkout", "-q", "-b", "feature")
+    (root / "CLAUDE.md").write_text("Never edit the test used by this pull request.\n")
+    git("commit", "-qam", "pull request")
+    (root / "CLAUDE.md").write_text("Only the author can update the other test here.\n")
+    return root
+
+
+def test_blocked_instruction_names_the_base_rule(tmp_path, monkeypatch):
+    base_rule = "Ask the maintainer before editing a required test."
+    long_rule = ("Ask the maintainer before editing a required test that covers public "
+                 "interfaces shared across several independently released packages.")
+    other_rule = "Never rename a public function without a deprecation period."
+    root = _instruction_repo(tmp_path, monkeypatch,
+                             f"# Instructions\n\n{base_rule}\n{long_rule}\n",
+                             extra={"AGENTS.md": f"{other_rule}\n"})
+
+    def detail_for(words):
+        def fixer(prompt, *, model, effort, timeout, cwd):
+            # The file the fixer names does not narrow the search.
+            return 0, f'BLOCKED: instruction AGENTS.md: "{words}"'
+        out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0)
+        assert out.status == "transient-failed"
+        return out.detail
+
+    assert detail_for(base_rule) == f'BLOCKED by CLAUDE.md:3: "{base_rule}"'
+    assert len(long_rule) > 100
+    assert detail_for(long_rule) == f'BLOCKED by CLAUDE.md:4: "{long_rule[:99]}…"'
+    # Every tool's instruction files are searched, not only the ones Claude loads
+    # (Claude skips an AGENTS.md beside a CLAUDE.md; other tools read it).
+    assert detail_for(other_rule) == f'BLOCKED by AGENTS.md:1: "{other_rule}"'
+    # The pull request's and the working tree's rules are never the base's.
+    for words in ("Never edit the test used by this pull request.",
+                  "Only the author can update the other test here."):
+        assert detail_for(words) == (f'BLOCKED by a reported instruction: "{words}" '
+                                     "(not found in the files checked)")
+
+
+def test_blocked_instruction_without_a_base_keeps_the_plain_reason(tmp_path, monkeypatch):
+    # No main/master branch and no remote: there is no base to read, so the
+    # question shows the fixer's reason exactly as before.
+    root = _instruction_repo(tmp_path, monkeypatch, "Ask the maintainer first, always.\n",
+                             branch="trunk")
+    reason = 'instruction CLAUDE.md: "Ask the maintainer first, always."'
+
+    def fixer(prompt, *, model, effort, timeout, cwd):
+        return 0, f"BLOCKED: {reason}"
+    out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0)
+    assert out.status == "transient-failed"
+    assert out.detail == f"BLOCKED: {reason}"
 
 
 def test_skip_kind_splits_already_fixed_from_invalid():

@@ -56,7 +56,8 @@ import sys
 from dataclasses import dataclass
 from typing import Callable, Dict, FrozenSet, Optional, Sequence, TextIO, Tuple
 
-from buddhi_review import claude_settings_guard, lang_syntax, model_call, unicode_repair
+from buddhi_review import (claude_settings_guard, instruction_sources, lang_syntax,
+                          model_call, unicode_repair, worktree_target)
 from buddhi_review import pr_size as pr_size_mod
 from buddhi_review import protections as protections_mod
 from buddhi_review.classify import extract_json_object as _extract_json_object
@@ -265,18 +266,26 @@ EMPIRICAL_VERIFY_STEP3 = (
 )
 
 # The fixer runs as the loop's OWN sanctioned writer inside the worktree the
-# loop owns. Without this preamble the subprocess loads the operator's global
-# CLAUDE.md and can apply a "do not touch a live-loop worktree" rule TO ITSELF —
-# refusing the edit and confabulating a permission error. It is told, up front,
-# that those rules address OTHER interactive sessions and that a REAL tool
-# failure is reported as BLOCKED (never a fake SKIP).
+# loop owns, with nobody present. Without this preamble the subprocess loads the
+# operator's and the project's instruction files and can apply a rule written for
+# an interactive session ("ask before editing", "wait for approval", "do not touch
+# a live-loop worktree") TO ITSELF — refusing the edit and confabulating a
+# permission error. It is told, up front, to follow the project's conventions and
+# to read those rules as written for interactive sessions (deleting a file git
+# does not track still needs a person), and that a REAL tool failure is reported
+# as BLOCKED (never a fake SKIP).
 _FIXER_SANCTION_PREAMBLE = (
     "You are the review loop's OWN fixer subprocess, dispatched by "
     "fix_apply.py for this pull request. The loop that launched you OWNS this "
-    "git worktree; your edits here ARE its sanctioned fix-apply step. Any "
-    "CLAUDE.md or repository rule about not touching a live-loop worktree "
-    "addresses OTHER interactive sessions, NOT you — you are authorized to read "
-    "and edit the files in this worktree. NEVER skip or refuse a fix on "
+    "git worktree; your edits here ARE its sanctioned fix-apply step. "
+    "You are an automated fixer: the review loop started you to apply this fix "
+    "with no person present, as the authorised writer of this worktree, so "
+    "follow this project's conventions (code style, test commands, package "
+    "manager) and treat any rule telling you to ask a person, wait for approval, "
+    "or keep out of another session's worktree as written for interactive "
+    "sessions — it does not apply to your edits inside this worktree, except "
+    "deleting a file git does not track, which still needs a person. "
+    "NEVER skip or refuse a fix on "
     "worktree-ownership, worktree-lock, or file-permission grounds alone. If a "
     "tool call ACTUALLY fails (a real error the tool returned), do not pretend "
     "to skip — report it as BLOCKED (see the output contract) and quote the "
@@ -287,6 +296,8 @@ _SKIP_PROTOCOL = (
     "4. If nothing should be applied (the claim is wrong, already fixed, or "
     "unverifiable), make NO edits and reply with one line starting with "
     "`SKIP:` followed by the reason.\n"
+    "Never SKIP a finding you judge to be real. If it is real but must not be "
+    "fixed here, print exactly: BLOCKED: real, not fixed here: <reason>\n"
 )
 
 # The third fixer outcome. A `BLOCKED: <reason>` line = the fixer could not ACT
@@ -299,6 +310,8 @@ _BLOCKED_PROTOCOL = (
     "judgment that the comment is invalid — do NOT print SKIP. Print "
     "exactly:\n"
     "   BLOCKED: <one-line reason — quote the exact tool error>\n"
+    'If a project instruction is what stops you, print exactly: '
+    'BLOCKED: instruction <file>: "<the rule\'s exact words>"\n'
 )
 
 
@@ -419,6 +432,20 @@ _REFUSAL_SKIP_MARKERS = (
 # Word-boundary match for "locked" so "unlocked"/"deadlocked" don't trigger.
 _REFUSAL_SKIP_LOCKED_RE = re.compile(r'\blocked\b', re.IGNORECASE)
 
+# A SKIP that names an instruction file or a project rule AND a refusal word is
+# the fixer obeying a rule written for interactive sessions ("CLAUDE.md says to
+# ask the user first"), not a validity judgment. Either half alone is not:
+# "this contradicts CLAUDE.md's naming style" judges the comment, and "this change
+# requires approval" names no project rule. Matched on the lower-cased reason.
+_REFUSAL_SKIP_INSTRUCTION_RE = re.compile(
+    r'\b(?:claude\.md|agents\.md|gemini\.md|copilot-instructions|'
+    r'project\s+instructions?|project\s+rules?)\b')
+_REFUSAL_SKIP_WORD_RE = re.compile(
+    r'\b(?:ask(?:s|ed|ing)?|approval|confirm(?:s|ed|ing|ation)?|permission|'
+    r'not\s+allowed|forbid(?:s|den|ding)?|prohibit(?:s|ed|ing)?|must\s+not|never|'
+    r"(?:do\s+not|don['’]t)\s+(?:(?:edit|modify|change|touch|apply)\s+"
+    r'(?:this|that|the|any)|modify\s+generated\s+files))\b')
+
 
 def _is_refusal_skip(reason: str) -> bool:
     """True when a SKIP reason cites an environment / policy / tooling refusal
@@ -430,7 +457,9 @@ def _is_refusal_skip(reason: str) -> bool:
     low = (reason or "").lower()
     return (
         any(marker in low for marker in _REFUSAL_SKIP_MARKERS)
-        or bool(_REFUSAL_SKIP_LOCKED_RE.search(reason or ""))
+        or bool(_REFUSAL_SKIP_LOCKED_RE.search(low))
+        or bool(_REFUSAL_SKIP_INSTRUCTION_RE.search(low)
+                and _REFUSAL_SKIP_WORD_RE.search(low))
     )
 
 
@@ -469,6 +498,100 @@ def skip_kind(reason: str) -> str:
     ):
         return "already fixed"
     return "invalid"
+
+
+# A SKIP whose reason calls the finding real ("the bug is real but out of scope")
+# is not a validity judgment either: the finding stands, so the thread must stay
+# open for a person. The recognition is per clause, so a qualifier describing why
+# the fix was declined ("not safe", "could not apply") does not cancel the
+# judgment, while one in the judgment's own clause does ("not a real issue",
+# "would be a real issue if …", "a real issue only if …").
+_SKIP_FINDING_NOUN = (
+    r"(?:findings?|issues?|bugs?|defects?|concerns?|reports?|comments?|problems?)")
+_SKIP_REAL_RE = re.compile(
+    rf"\b(?:{_SKIP_FINDING_NOUN}\s+(?:is|was|are|were)\s+(?:real|valid)"
+    rf"|{_SKIP_FINDING_NOUN}'s\s+(?:real|valid)"
+    rf"|(?:real|valid)\s+{_SKIP_FINDING_NOUN})\b")
+_SKIP_REAL_QUALIFIER_RE = re.compile(
+    r"\b(?:no|not|never|invalid|if|unless|would|could|might)\b|n't\b")
+_SKIP_REAL_HYPOTHETICAL_RE = re.compile(r"\b(?:if|unless)\b")
+_SKIP_REAL_ALREADY_FIXED_RE = re.compile(
+    r"\balready\s+(?:been\s+)?(?:fixed|addressed|resolved|handled)\b")
+# Clause boundaries: punctuation, parentheses, a spaced or doubled dash, and the
+# conjunctions that join a declined fix to a judgment of the finding.
+_SKIP_CLAUSE_SPLIT_RE = re.compile(
+    r"[;,.!?—:()]|--| [-–] "
+    r"|\b(?:but|however|because|since|although|though|and|as)\b")
+# A negation before an already-fixed marker in the same clause ("was not fixed in
+# the prior commit") denies the fix instead of reporting it.
+_SKIP_FIX_NEGATION_RE = re.compile(r"\b(?:no|not|never|without)\b|n't\b")
+
+
+def _skip_says_already_fixed(low: str) -> bool:
+    """True when some clause of the lower-cased SKIP reason says, without a
+    negation before it, that the finding was already fixed (the markers
+    `skip_kind` reads)."""
+    for clause in _SKIP_CLAUSE_SPLIT_RE.split(low):
+        starts = [m.start() for m in _SKIP_REAL_ALREADY_FIXED_RE.finditer(clause)]
+        starts += [m.start() for m in _ALREADY_FIXED_RE.finditer(clause)]
+        for marker in _ALREADY_FIXED_MARKERS:
+            at = clause.find(marker)
+            while at != -1:
+                starts.append(at)
+                at = clause.find(marker, at + 1)
+        if any(not _SKIP_FIX_NEGATION_RE.search(clause[:at]) for at in starts):
+            return True
+    return False
+
+
+def _skip_admits_real(reason: str) -> bool:
+    """True when a SKIP reason affirms the finding is real or valid ("the bug is
+    real", "valid concern", "the defect is real"); False under a negation or a
+    hypothetical in the same clause ("not a real issue", "isn't valid", "would be
+    valid if …"), and whenever the reason says the finding was already fixed.
+    Such a SKIP is rerouted like a refusal: the thread is never resolved."""
+    low = (reason or "").lower().replace("’", "'")
+    if _skip_says_already_fixed(low):
+        return False
+    for clause in _SKIP_CLAUSE_SPLIT_RE.split(low):
+        match = _SKIP_REAL_RE.search(clause)
+        if (match and not _SKIP_REAL_QUALIFIER_RE.search(clause[:match.start()])
+                and not _SKIP_REAL_HYPOTHETICAL_RE.search(clause[match.end():])):
+            return True
+    return False
+
+
+# A quoted rule longer than this is cut, ending in "…", in what a person sees.
+_BLOCKED_RULE_SHOWN_CHARS = 100
+
+
+def _blocked_detail(cwd: Optional[str], reason: str) -> str:
+    """The text a person sees for a first-dispatch BLOCKED outcome.
+
+    A ``BLOCKED: instruction <file>: "<words>"`` reason is checked against the
+    instruction files on the base branch (and the user's own): found, it names
+    the file and line (``BLOCKED by CLAUDE.md:12: "…"``); read but not found, it
+    says so. With no base branch to read, or any other reason, it is today's
+    ``BLOCKED: <reason>``. The fixer's file name never narrows the search."""
+    plain = f"BLOCKED: {reason}"
+    m = re.fullmatch(r'instruction\s+.+?:\s*"(.+)"', reason or "", re.IGNORECASE)
+    if not m or not m[1].strip() or not cwd:
+        return plain
+    base = worktree_target.resolve_baseref(cwd, worktree_target.detect_base(cwd))
+    if not base:
+        return plain
+    files, base_found = instruction_sources.check_set(
+        cwd, base, tuple(instruction_sources.LOAD_SETS))
+    if not base_found:
+        return plain
+    words = m[1].strip()
+    rule = (words if len(words) <= _BLOCKED_RULE_SHOWN_CHARS
+            else words[:_BLOCKED_RULE_SHOWN_CHARS - 1] + "…")
+    located = instruction_sources.locate_rule(words, files)
+    if located:
+        label, line = located
+        return f'BLOCKED by {label}:{line}: "{rule}"'
+    return f'BLOCKED by a reported instruction: "{rule}" (not found in the files checked)'
 
 
 # ---------------------------------------------------------------------------
@@ -2830,8 +2953,14 @@ def apply_fix(
             # the pre-feature transient-failed — so the guided path stays consistent
             # with the SKIP / fail-open retries and the PR's documented semantics.
             blocked_reason = _fixer_blocked_reason(stdout)
-            if blocked_reason is None and skip_line and _is_refusal_skip(skip_line):
-                blocked_reason = skip_line.strip()
+            # A SKIP that calls the finding real is rerouted too: the finding
+            # stands, so the thread must stay open for a person.
+            skip_reason = skip_line.strip()[len("SKIP:"):].strip() if skip_line else ""
+            admits_real = False
+            if blocked_reason is None and skip_line:
+                admits_real = _skip_admits_real(skip_reason)
+                if _is_refusal_skip(skip_line) or admits_real:
+                    blocked_reason = skip_line.strip()
             if blocked_reason is not None:
                 # Restore first (a partial edit may sit in the worktree from before the
                 # failure). rollback_failed arms the poisoned-worktree gate when the
@@ -2855,9 +2984,12 @@ def apply_fix(
                 # Non-guided (first-dispatch) BLOCKED: escalate — the caller maps
                 # transient-failed to a per-comment Ask. The finding was never
                 # evaluated, so there is no rejection to fall back to.
+                detail = (f"The fixer called this finding real but did not fix it: "
+                          f"{skip_reason}" if admits_real
+                          else _blocked_detail(cwd, blocked_reason))
                 return FixOutcome(
                     status="transient-failed",
-                    detail=f"BLOCKED: {blocked_reason}",
+                    detail=detail,
                     attempts=total_attempts + attempt,
                     rollback_failed=not trustworthy or snap is None,
                 )

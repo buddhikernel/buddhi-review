@@ -17,7 +17,7 @@ Test command resolution: env ``BUDDHI_TEST_COMMAND`` → the per-repo
 ``repos[<repo>].test_command`` → the global ``test_command`` → auto-detect (a
 ``tests/`` dir → ``python3 -m pytest tests/ -q``) → no gate (emits a ``⊘ [auto]``
 notice so the skip is never silent). A configured command STRING carrying shell
-syntax runs via ``bash -lc``; a bare command runs as a plain argv
+syntax runs via ``bash -c``; a bare command runs as a plain argv
 (:func:`_split_test_command`). ``--test-failure-mode off`` skips the gate the
 same loud way.
 
@@ -381,7 +381,7 @@ def _test_gate_timeout(runner: Optional[str] = None) -> int:
     return value if value > 0 else _TEST_TIMEOUT_DEFAULT
 
 
-# Shell metacharacters that force a command to run via `bash -lc` instead of a bare
+# Shell metacharacters that force a command to run via `bash -c` instead of a bare
 # `shlex.split` argv. `shlex.split("npm ci && npm test")` yields a literal `"&&"`
 # token and execvp would hand it to npm as an argument, so a command carrying ANY
 # shell syntax must go to a shell: control operators (``&`` ``|`` ``;`` — covers
@@ -396,7 +396,7 @@ _SHELL_METACHARS = frozenset("&|;<>()$`\n")
 
 
 def _command_needs_shell(cmd: str) -> bool:
-    """True when the test-command STRING `cmd` needs a shell (``bash -lc "<cmd>"``)
+    """True when the test-command STRING `cmd` needs a shell (``bash -c "<cmd>"``)
     rather than a bare `shlex.split` argv, because it uses shell syntax execvp
     cannot honour: a control operator (``&&`` / ``||`` / ``|`` / ``;`` / background
     ``&``), redirection (``>`` / ``<`` / ``2>`` / heredoc), expansion (``$VAR`` /
@@ -404,7 +404,7 @@ def _command_needs_shell(cmd: str) -> bool:
     prefix, or a ``cd <dir>`` step. A bare command (``npx vitest run``,
     ``go test ./...``) has none of these and runs directly — glob patterns are left
     literal because test runners expand their own. Over-matching a quoted operator
-    (e.g. ``go test -run 'A|B'``) is harmless: ``bash -lc`` re-parses the quotes to
+    (e.g. ``go test -run 'A|B'``) is harmless: ``bash -c`` re-parses the quotes to
     the same argv `shlex` would produce."""
     s = (cmd or "").strip()
     if not s:
@@ -420,11 +420,11 @@ def _command_needs_shell(cmd: str) -> bool:
 
 def _split_test_command(cmd: str) -> list:
     """Turn a test-command STRING into the argv the gate executes. A command with
-    shell syntax (`_command_needs_shell`) is wrapped as ``["bash", "-lc", cmd]`` so
+    shell syntax (`_command_needs_shell`) is wrapped as ``["bash", "-c", cmd]`` so
     the shell interprets the operators / env-prefix / ``cd``; a bare command splits
     to argv with `shlex` and runs directly (execvp, never ``shell=True``). A
     malformed bare command (an unbalanced quote → `shlex.split` ``ValueError``) also
-    falls back to ``bash -lc`` so this NEVER raises — the malformed command then
+    falls back to ``bash -c`` so this NEVER raises — the malformed command then
     surfaces as a clean RED gate (a captured nonzero bash exit) instead of an
     uncaught traceback that would crash the loop (`run_test_gate`'s never-raises
     contract). Centralised here so the reference implementation and (via the same
@@ -432,11 +432,11 @@ def _split_test_command(cmd: str) -> list:
     argv."""
     s = (cmd or "").strip()
     if _command_needs_shell(s):
-        return ["bash", "-lc", s]
+        return ["bash", "-c", s]
     try:
         return shlex.split(s)
     except ValueError:
-        return ["bash", "-lc", s]
+        return ["bash", "-c", s]
 
 
 def resolve_test_command(cwd: str, repo: Optional[str] = None) -> Optional[List[str]]:
@@ -449,7 +449,7 @@ def resolve_test_command(cwd: str, repo: Optional[str] = None) -> Optional[List[
     :func:`buddhi_review.config.test_command`); else auto-detect — a ``tests/``
     dir means the pytest default ``python3 -m pytest tests/ -q``, nothing
     detectable means ``None``. A configured command STRING is turned into argv by
-    `_split_test_command` (shell-operator commands → ``bash -lc``, bare commands →
+    `_split_test_command` (shell-operator commands → ``bash -c``, bare commands →
     ``shlex.split``). A blank/whitespace value at any source falls through, so a
     config that predates the ``test_command`` key is byte-for-byte unchanged.
     ``repo=None`` reads env → global → auto-detect."""
