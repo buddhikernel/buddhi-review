@@ -545,16 +545,29 @@ _SKIP_GONE_SUBJECT_RE = re.compile(
     r"|variable|class|block|call|referenced|cited)\b")
 _SKIP_FIX_SUBJECT_RE = re.compile(
     r"\b(?:fix(?:es)?|suggestions?|suggested|proposed|changes?|patch|edits?|approach)\b")
+# Said of the code with any other verb, "no longer" reports a disappearance only
+# when the verb points back at the reported behaviour ("the function no longer
+# does that") or the clause ends there ("the helper is no longer"). A verb of its
+# own ("the function no longer validates input") describes the code as it is now,
+# often the very bug, so it leaves the judgment standing.
+_SKIP_GONE_BACKREF_RE = re.compile(
+    r"\s*(?:(?:does|do|did|has|have|had)\s+(?:that|this|it|so)\b"
+    rf"|(?:has|have|had)\s+(?:the|that|this)\s+{_SKIP_FINDING_NOUN}\b"
+    r"|$)")
 
 
 def _skip_no_longer_means_gone(clause: str, at: int) -> bool:
     """True when the "no longer" at `at` in `clause` describes the finding or
-    the referenced code as gone, not the declined fix."""
-    if _SKIP_GONE_PREDICATE_RE.match(clause, at + len(_SKIP_NO_LONGER)):
-        return not _SKIP_FIX_SUBJECT_RE.search(clause[:at])
+    the referenced code as gone, not the declined fix nor the code's current
+    behaviour."""
     before = clause[:at]
+    if _SKIP_FIX_SUBJECT_RE.search(before):
+        return False
+    after = at + len(_SKIP_NO_LONGER)
+    if _SKIP_GONE_PREDICATE_RE.match(clause, after):
+        return True
     return bool(_SKIP_GONE_SUBJECT_RE.search(before)
-                and not _SKIP_FIX_SUBJECT_RE.search(before))
+                and _SKIP_GONE_BACKREF_RE.match(clause, after))
 
 
 # The markers that by themselves state a completed fix ("already fixed",

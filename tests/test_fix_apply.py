@@ -2879,6 +2879,12 @@ def test_is_refusal_skip_markers_and_word_boundary():
     ("the bug is real but this is no longer an issue", False),
     ("the defect is real; it no longer reproduces", False),
     ("the bug is real but the function no longer does that", False),
+    ("the bug is real; the helper no longer has that problem", False),
+    # "no longer" with a verb of its own describes the code as it is now, often
+    # the bug itself, so the finding stays real
+    ("the bug is real, but the function no longer validates input; restoring "
+     "validation would break compatibility", True),
+    ("the bug is real but the helper no longer checks the length", True),
     ("valid concern, addressed in a prior commit", False),
     # a place or state marker reports a fix only when the clause states one done;
     # a future, conditional or still-needed fix leaves the finding unfixed
