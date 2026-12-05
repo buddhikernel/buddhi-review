@@ -54,9 +54,10 @@ import stat
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Callable, Dict, FrozenSet, Optional, Sequence, TextIO, Tuple
+from typing import Callable, Dict, FrozenSet, Optional, Sequence, TextIO, Tuple, Union
 
-from buddhi_review import claude_settings_guard, lang_syntax, model_call, unicode_repair
+from buddhi_review import (claude_settings_guard, instruction_sources, lang_syntax,
+                          merge, model_call, unicode_repair)
 from buddhi_review import pr_size as pr_size_mod
 from buddhi_review import protections as protections_mod
 from buddhi_review.classify import extract_json_object as _extract_json_object
@@ -265,18 +266,26 @@ EMPIRICAL_VERIFY_STEP3 = (
 )
 
 # The fixer runs as the loop's OWN sanctioned writer inside the worktree the
-# loop owns. Without this preamble the subprocess loads the operator's global
-# CLAUDE.md and can apply a "do not touch a live-loop worktree" rule TO ITSELF —
-# refusing the edit and confabulating a permission error. It is told, up front,
-# that those rules address OTHER interactive sessions and that a REAL tool
-# failure is reported as BLOCKED (never a fake SKIP).
+# loop owns, with nobody present. Without this preamble the subprocess loads the
+# operator's and the project's instruction files and can apply a rule written for
+# an interactive session ("ask before editing", "wait for approval", "do not touch
+# a live-loop worktree") TO ITSELF — refusing the edit and confabulating a
+# permission error. It is told, up front, to follow the project's conventions and
+# to read those rules as written for interactive sessions (deleting a file git
+# does not track still needs a person), and that a REAL tool failure is reported
+# as BLOCKED (never a fake SKIP).
 _FIXER_SANCTION_PREAMBLE = (
     "You are the review loop's OWN fixer subprocess, dispatched by "
     "fix_apply.py for this pull request. The loop that launched you OWNS this "
-    "git worktree; your edits here ARE its sanctioned fix-apply step. Any "
-    "CLAUDE.md or repository rule about not touching a live-loop worktree "
-    "addresses OTHER interactive sessions, NOT you — you are authorized to read "
-    "and edit the files in this worktree. NEVER skip or refuse a fix on "
+    "git worktree; your edits here ARE its sanctioned fix-apply step. "
+    "You are an automated fixer: the review loop started you to apply this fix "
+    "with no person present, as the authorised writer of this worktree, so "
+    "follow this project's conventions (code style, test commands, package "
+    "manager) and treat any rule telling you to ask a person, wait for approval, "
+    "or keep out of another session's worktree as written for interactive "
+    "sessions — it does not apply to your edits inside this worktree, except "
+    "deleting a file git does not track, which still needs a person. "
+    "NEVER skip or refuse a fix on "
     "worktree-ownership, worktree-lock, or file-permission grounds alone. If a "
     "tool call ACTUALLY fails (a real error the tool returned), do not pretend "
     "to skip — report it as BLOCKED (see the output contract) and quote the "
@@ -287,6 +296,8 @@ _SKIP_PROTOCOL = (
     "4. If nothing should be applied (the claim is wrong, already fixed, or "
     "unverifiable), make NO edits and reply with one line starting with "
     "`SKIP:` followed by the reason.\n"
+    "Never SKIP a finding you judge to be real. If it is real but must not be "
+    "fixed here, print exactly: BLOCKED: real, not fixed here: <reason>\n"
 )
 
 # The third fixer outcome. A `BLOCKED: <reason>` line = the fixer could not ACT
@@ -299,6 +310,8 @@ _BLOCKED_PROTOCOL = (
     "judgment that the comment is invalid — do NOT print SKIP. Print "
     "exactly:\n"
     "   BLOCKED: <one-line reason — quote the exact tool error>\n"
+    'If a project instruction is what stops you, print exactly: '
+    'BLOCKED: instruction <file>: "<the rule\'s exact words>"\n'
 )
 
 
@@ -419,6 +432,42 @@ _REFUSAL_SKIP_MARKERS = (
 # Word-boundary match for "locked" so "unlocked"/"deadlocked" don't trigger.
 _REFUSAL_SKIP_LOCKED_RE = re.compile(r'\blocked\b', re.IGNORECASE)
 
+# A SKIP that names an instruction file or a project rule AND a refusal word is
+# the fixer obeying a rule written for interactive sessions ("CLAUDE.md says to
+# ask the user first"), not a validity judgment. Either half alone is not:
+# "this contradicts CLAUDE.md's naming style" judges the comment, and "this change
+# requires approval" names no project rule. Matched on the lower-cased reason.
+# The file names cover every instruction path a fixer loads, including the
+# folder rules (``.claude/rules/*.md``, ``*.instructions.md``) and
+# ``AGENTS.override.md``.
+_REFUSAL_SKIP_INSTRUCTION_RE = re.compile(
+    r'\b(?:claude\.md|agents(?:\.override)?\.md|gemini\.md|copilot-instructions|'
+    r'project\s+instructions?|project\s+rules?)\b'
+    r'|(?<![\w.])\.claude/rules/[\w./-]*\.md\b'
+    r'|\b[\w-]+\.instructions\.md\b')
+# The word half is refusal-SHAPED phrasing only — asking a person, needing
+# approval, or a ban on an edit verb — never a bare common word: "never",
+# "ask", "confirm" or "permission" alone also appear in validity SKIPs that cite
+# an instruction file ("contradicts CLAUDE.md's naming style and would never
+# compile"), and such a SKIP must still resolve its thread as invalid.
+_REFUSAL_SKIP_PERSON = (
+    r'(?:the\s+|a\s+|an\s+)?(?:user|person|human|maintainer|owner|operator|'
+    r'reviewer|developer|author)s?')
+_REFUSAL_SKIP_EDIT_VERB = (
+    r'(?:edit|modif(?:y|ies|ied|ying)|chang|touch|apply|appli|alter|writ|delet)\w*')
+_REFUSAL_SKIP_WORD_RE = re.compile(
+    rf'\b(?:ask(?:s|ed|ing)?\s+(?:{_REFUSAL_SKIP_PERSON}|first\b|before\b)'
+    rf'|confirm(?:s|ed|ing)?\s+(?:with\s+{_REFUSAL_SKIP_PERSON}|first\b)'
+    r'|(?:requires?|required|needs?|needed|without|pending|awaiting|get|obtain)\s+'
+    r'(?:(?:explicit|prior|written|the\s+\w+[\'’]s|their|an?)\s+)?'
+    r'(?:approval|permission|confirmation|sign-?off)'
+    r'|(?:approval|permission|confirmation|sign-?off)\s+(?:is\s+|was\s+)?required'
+    r'|not\s+allowed|forbid(?:s|den|ding)?|prohibit(?:s|ed|ing)?'
+    rf'|(?:must\s+not|must\s+never|never|may\s+not)\s+(?:be\s+)?'
+    rf'{_REFUSAL_SKIP_EDIT_VERB}'
+    r"|(?:do\s+not|don['’]t)\s+(?:(?:edit|modify|change|touch|apply)\s+"
+    r'(?:this|that|the|any)|modify\s+generated\s+files))\b')
+
 
 def _is_refusal_skip(reason: str) -> bool:
     """True when a SKIP reason cites an environment / policy / tooling refusal
@@ -430,7 +479,9 @@ def _is_refusal_skip(reason: str) -> bool:
     low = (reason or "").lower()
     return (
         any(marker in low for marker in _REFUSAL_SKIP_MARKERS)
-        or bool(_REFUSAL_SKIP_LOCKED_RE.search(reason or ""))
+        or bool(_REFUSAL_SKIP_LOCKED_RE.search(low))
+        or bool(_REFUSAL_SKIP_INSTRUCTION_RE.search(low)
+                and _REFUSAL_SKIP_WORD_RE.search(low))
     )
 
 
@@ -469,6 +520,275 @@ def skip_kind(reason: str) -> str:
     ):
         return "already fixed"
     return "invalid"
+
+
+# A SKIP whose reason calls the finding real ("the bug is real but out of scope")
+# is not a validity judgment either: the finding stands, so the thread must stay
+# open for a person. The recognition is per clause, so a qualifier describing why
+# the fix was declined ("not safe", "could not apply") does not cancel the
+# judgment, while one in the judgment's own clause does ("not a real issue",
+# "would be a real issue if …", "a real issue only if …").
+_SKIP_FINDING_NOUN = (
+    r"(?:findings?|issues?|bugs?|defects?|concerns?|reports?|comments?|problems?)")
+_SKIP_REAL_RE = re.compile(
+    rf"\b(?:{_SKIP_FINDING_NOUN}\s+(?:is|was|are|were)\s+(?:real|valid)"
+    rf"|{_SKIP_FINDING_NOUN}'s\s+(?:real|valid)"
+    rf"|(?:real|valid)\s+{_SKIP_FINDING_NOUN})\b")
+_SKIP_REAL_QUALIFIER_RE = re.compile(
+    r"\b(?:no|not|never|invalid|if|unless|would|could|might)\b|n't\b")
+_SKIP_REAL_HYPOTHETICAL_RE = re.compile(r"\b(?:if|unless)\b")
+_SKIP_REAL_ALREADY_FIXED_RE = re.compile(
+    r"\balready\s+(?:been\s+)?(?:fixed|addressed|resolved|handled)\b")
+# Clause boundaries: punctuation, parentheses, a spaced or doubled dash, and the
+# conjunctions that join a declined fix to a judgment of the finding.
+_SKIP_CLAUSE_SPLIT_RE = re.compile(
+    r"[;,.!?—:()]|--| [-–] "
+    r"|\b(?:but|however|because|since|although|though|and|as)\b")
+# A negation before an already-fixed marker in the same clause ("was not fixed in
+# the prior commit") denies the fix instead of reporting it.
+_SKIP_FIX_NEGATION_RE = re.compile(r"\b(?:no|not|never|without)\b|n't\b")
+# "no longer" reports a fix only when it says the finding or the referenced code
+# is gone ("the referenced code no longer exists", "the bug no longer
+# reproduces", "this is no longer an issue"). Said of the declined fix ("the
+# proposed fix is no longer safe") it explains the refusal and leaves the
+# judgment standing. `skip_kind` keeps reading every marker as before.
+_SKIP_NO_LONGER = "no longer"
+_SKIP_GONE_PREDICATE_RE = re.compile(
+    r"\s*(?:exists?|present|there|reachable|called|used|defined|relevant"
+    r"|appl(?:y|ies|icable)|happens?|occurs?|reproduces?|reproducible"
+    rf"|in\s+the\s+(?:code|file|diff|branch)|an?\s+{_SKIP_FINDING_NOUN})\b")
+_SKIP_GONE_SUBJECT_RE = re.compile(
+    rf"\b(?:{_SKIP_FINDING_NOUN}|code|function|method|helper|line|path|file|branch"
+    r"|variable|class|block|call|referenced|cited)\b")
+_SKIP_FIX_SUBJECT_RE = re.compile(
+    r"\b(?:fix(?:es)?|suggestions?|suggested|proposed|changes?|patch|edits?|approach)\b")
+# Said of the code with any other verb, "no longer" reports a disappearance only
+# when the verb points back at the reported behaviour ("the function no longer
+# does that") or the clause ends there ("the helper is no longer"). A verb of its
+# own ("the function no longer validates input") describes the code as it is now,
+# often the very bug, so it leaves the judgment standing.
+_SKIP_GONE_BACKREF_RE = re.compile(
+    r"\s*(?:(?:does|do|did|has|have|had)\s+(?:that|this|it|so)\b"
+    rf"|(?:has|have|had)\s+(?:the|that|this)\s+{_SKIP_FINDING_NOUN}\b"
+    r"|$)")
+
+
+def _skip_no_longer_means_gone(clause: str, at: int) -> bool:
+    """True when the "no longer" at `at` in `clause` describes the finding or
+    the referenced code as gone, not the declined fix nor the code's current
+    behaviour."""
+    before = clause[:at]
+    if _SKIP_FIX_SUBJECT_RE.search(before):
+        return False
+    after = at + len(_SKIP_NO_LONGER)
+    if _SKIP_GONE_PREDICATE_RE.match(clause, after):
+        return True
+    return bool(_SKIP_GONE_SUBJECT_RE.search(before)
+                and _SKIP_GONE_BACKREF_RE.match(clause, after))
+
+
+# The markers that by themselves state a completed fix ("already fixed",
+# "previously fixed"). The other `_ALREADY_FIXED_MARKERS` and `_ALREADY_FIXED_RE`
+# ("addressed in", "resolved in", "prior commit", "does not exist") only name a
+# place or a state, so they report a fix only in a clause with no future,
+# conditional or still-needed wording: "will be addressed in a follow-up PR" and
+# "fixing it requires reverting a prior commit" leave the finding unfixed.
+_SKIP_AFFIRMATIVE_FIX_PREFIXES = ("already ", "previously ")
+_SKIP_PROSPECTIVE_RE = re.compile(
+    r"\b(?:will|would|should|could|can|may|might|must|shall|going\s+to|to\s+be"
+    r"|needs?|needed|requires?|required|requiring|follow[- ]?ups?|later|future"
+    r"|separate(?:ly)?|pending|planned|todo|yet)\b|'ll\b")
+
+
+# The markers that only name where a fix went ("prior commit", "addressed in",
+# "resolved in") are denied by a negation after them in the same clause too
+# ("the prior commit didn't fix it", "addressed in abc123, which never
+# landed" is cut at the comma). The code-gone markers that themselves hold a
+# negation ("no longer", "does not exist", "doesn't exist") are blanked out of
+# those following words first, so "removed in a prior commit so it no longer
+# exists" still reports the fix.
+_SKIP_PLACE_MARKERS = ("prior commit",)
+_SKIP_GONE_NEGATION_MARKERS = (_SKIP_NO_LONGER, "does not exist", "doesn't exist")
+
+
+def _skip_place_denied_after(rest: str) -> bool:
+    """True when `rest`, the words after a place marker in its clause, negate
+    it, ignoring the negation inside a code-gone marker."""
+    for marker in _SKIP_GONE_NEGATION_MARKERS:
+        rest = rest.replace(marker, " " * len(marker))
+    return bool(_SKIP_FIX_NEGATION_RE.search(rest))
+
+
+def _skip_says_already_fixed(low: str) -> bool:
+    """True when some clause of the lower-cased SKIP reason says, without a
+    negation before it, that the finding was already fixed (the markers
+    `skip_kind` reads; "no longer" only when it says the finding or the code is
+    gone; a marker that does not itself state a completed fix only in a clause
+    with no future, conditional or still-needed wording; a marker that only
+    names where the fix went also only without a negation after it)."""
+    for clause in _SKIP_CLAUSE_SPLIT_RE.split(low):
+        settled = not _SKIP_PROSPECTIVE_RE.search(clause)
+        # (start, end of a place marker whose following words may deny it, or None)
+        starts = [(m.start(), None)
+                  for m in _SKIP_REAL_ALREADY_FIXED_RE.finditer(clause)]
+        if settled:
+            starts += [(m.start(), m.end())
+                       for m in _ALREADY_FIXED_RE.finditer(clause)]
+        for marker in _ALREADY_FIXED_MARKERS:
+            if marker == _SKIP_NO_LONGER:
+                counts = None
+            else:
+                counts = settled or marker.startswith(_SKIP_AFFIRMATIVE_FIX_PREFIXES)
+            at = clause.find(marker)
+            while at != -1:
+                if (counts if counts is not None
+                        else _skip_no_longer_means_gone(clause, at)):
+                    starts.append((at, at + len(marker)
+                                   if marker in _SKIP_PLACE_MARKERS else None))
+                at = clause.find(marker, at + 1)
+        if any(not _SKIP_FIX_NEGATION_RE.search(clause[:at])
+               and (end is None or not _skip_place_denied_after(clause[end:]))
+               for at, end in starts):
+            return True
+    return False
+
+
+def _skip_admits_real(reason: str) -> bool:
+    """True when a SKIP reason affirms the finding is real or valid ("the bug is
+    real", "valid concern", "the defect is real"); False under a negation or a
+    hypothetical in the same clause ("not a real issue", "isn't valid", "would be
+    valid if …"), and whenever the reason says the finding was already fixed.
+    Such a SKIP is rerouted like a refusal: the thread is never resolved."""
+    low = (reason or "").lower().replace("’", "'")
+    if _skip_says_already_fixed(low):
+        return False
+    for clause in _SKIP_CLAUSE_SPLIT_RE.split(low):
+        match = _SKIP_REAL_RE.search(clause)
+        if (match and not _SKIP_REAL_QUALIFIER_RE.search(clause[:match.start()])
+                and not _SKIP_REAL_HYPOTHETICAL_RE.search(clause[match.end():])):
+            return True
+    return False
+
+
+# A quoted rule longer than this is cut, ending in "…", in what a person sees.
+_BLOCKED_RULE_SHOWN_CHARS = 100
+
+
+def _clean_git_run(argv: Sequence[str], *, cwd: Optional[str] = None
+                   ) -> "subprocess.CompletedProcess[str]":
+    """The ``run`` seam :func:`_trusted_base_ref` hands the remote lookup and the
+    base fetch: ``git`` without any inherited ``GIT_*`` variable, as the
+    instruction lookup itself runs it, so the remotes listed and the ref fetched
+    are the same repository's. A leading ``env NAME=value …`` (the fetch's
+    ``GIT_TERMINAL_PROMPT=0``) is set on top of that environment."""
+    argv = list(argv)
+    env = instruction_sources._git_env()
+    args = argv[1:]
+    if argv[:1] == ["env"]:
+        while args and "=" in args[0] and args[0] != "git":
+            name, _, value = args.pop(0).partition("=")
+            env[name] = value
+        args = args[1:] if args[:1] == ["git"] else args
+    rc, out = instruction_sources.git_out(cwd, args, env=env)
+    return subprocess.CompletedProcess(argv, 1 if rc is None else rc,
+                                       stdout=out, stderr="")
+
+
+def _trusted_base_ref(cwd: str, base_branch: str, base_repo: Optional[str],
+                      base_oid: Optional[str] = None) -> Optional[str]:
+    """The commit ``refs/remotes/<remote>/<base_branch>`` holds, for the
+    configured remote that points at the pull request's base repository
+    `base_repo`, once that branch is fetched, or None.
+
+    The remote is chosen by URL exactly as the run's trusted-base resolver
+    chooses it (``merge.PullRequestBase._remote``: the owner/repo `base_repo`
+    names, preferring its host among several, never a guess across hosts),
+    never ``origin`` by default: with ``origin`` on a contributor's fork, the
+    fork's same-named branch is not the base, and neither is a local branch of
+    that name. The tracking ref is read with ``show-ref --verify``, which takes
+    the name exactly, and its commit is returned: a missing tracking ref then
+    reads nothing, where ``rev-parse`` would fall back to a branch or tag
+    named ``refs/remotes/<remote>/<base>``. The ref is current exactly as the
+    trusted-base resolver makes it (``merge.PullRequestBase._base_tip``): just
+    the base branch is fetched into it, and when that fetch fails the cached
+    ref is used only if it is `base_oid`, the pull request's ``baseRefOid``, so
+    a stale ref never names an obsolete rule or calls a current one absent.
+    With no base repository, no matching remote, an unusable name, no such ref
+    or a stale unfetched one, nothing is searched."""
+    if (not base_repo or not merge._REF_NAME_RE.fullmatch(base_branch)
+            or base_branch.startswith("-") or ".." in base_branch):
+        return None
+    resolver = merge.PullRequestBase("", None, run=_clean_git_run)
+    try:
+        remote = resolver._remote(merge._owner_repo(base_repo) or "",
+                                  merge._host(base_repo), cwd)
+    except merge._Unresolved:
+        return None
+    if not merge._REF_NAME_RE.fullmatch(remote) or remote.startswith("-"):
+        return None
+    try:
+        sha = resolver._base_tip(remote, base_branch, base_oid, cwd)
+    except merge._Unresolved:
+        return None
+    return sha if merge._SHA_RE.fullmatch(sha) else None
+
+
+def _blocked_detail(
+        cwd: Optional[str], reason: str,
+        base_branch: Union[str, Callable[[], Optional[str]], None] = None,
+        base_repo: Union[str, Callable[[], Optional[str]], None] = None,
+        base_oid: Union[str, Callable[[], Optional[str]], None] = None) -> str:
+    """The text a person sees for a first-dispatch BLOCKED outcome.
+
+    A ``BLOCKED: instruction <file>: "<words>"`` reason is checked against the
+    instruction files the Claude fixer loads, in the copy on the pull request's
+    base branch `base_branch` only (never the user's own files, an untracked
+    ``CLAUDE.local.md``, the head or the working tree), read from the remote
+    whose URL names the pull request's base repository `base_repo`
+    (:func:`_trusted_base_ref`, fetched first, or trusted unfetched only when
+    it is `base_oid`, the base tip GitHub reports): found, it names the file and line
+    (``BLOCKED by CLAUDE.md:12: "…"``); read but not found, it says so. With no
+    base branch or base repository given, no remote pointing at that
+    repository, a base that does not resolve there, or any other reason, it is
+    today's ``BLOCKED: <reason>``, and so is a quote not found in a search that
+    stopped at the lookup's limits (``check_set``'s ``base_complete``), since a
+    partial search cannot say the rule is absent. The fixer's file name never
+    narrows the search."""
+    plain = f"BLOCKED: {reason}"
+    m = re.fullmatch(r'instruction\s+.+?:\s*"(.+)"', reason or "", re.IGNORECASE)
+    if not m or not m[1].strip() or not cwd or not base_branch:
+        return plain
+    # Lazy getters (each may run `gh pr view`) are called only here, once the
+    # reason has the instruction-quote shape, so tool failures and refusal-shaped
+    # reasons without a quote never pay for the lookup.
+    if callable(base_branch):
+        base_branch = base_branch()
+    if callable(base_repo):
+        base_repo = base_repo()
+    if not base_branch:
+        return plain
+    if callable(base_oid):
+        base_oid = base_oid()
+    base = _trusted_base_ref(cwd, base_branch, base_repo, base_oid)
+    if not base:
+        return plain
+    # Only the files `claude -p` loads (the fixer, `default_fixer_runner`): a
+    # rule only another tool reads is one the fixer never saw.
+    files, base_found, complete = instruction_sources.check_set(
+        cwd, base, ("claude",), disk=False)
+    if not base_found:
+        return plain
+    files = [f for f in files if f.origin == "base"]
+    words = m[1].strip()
+    rule = (words if len(words) <= _BLOCKED_RULE_SHOWN_CHARS
+            else words[:_BLOCKED_RULE_SHOWN_CHARS - 1] + "…")
+    located = instruction_sources.locate_rule(words, files)
+    if located:
+        label, line = located
+        return f'BLOCKED by {label}:{line}: "{rule}"'
+    if not complete:
+        return plain
+    return f'BLOCKED by a reported instruction: "{rule}" (not found in the files checked)'
 
 
 # ---------------------------------------------------------------------------
@@ -2603,6 +2923,9 @@ def apply_fix(
     protections: Sequence[str] = (),
     allowances: Sequence[str] = (),
     size_measure: Optional[Callable[[], object]] = None,
+    base_branch: Union[str, Callable[[], Optional[str]], None] = None,
+    base_repo: Union[str, Callable[[], Optional[str]], None] = None,
+    base_oid: Union[str, Callable[[], Optional[str]], None] = None,
 ) -> FixOutcome:
     """Dispatch one guided fix under the snapshot/rollback + safety-floor
     contracts. The caller maps a ``transient-failed`` outcome to an escalation.
@@ -2662,7 +2985,16 @@ def apply_fix(
     listed protection rolls the attempt back and returns ``protection-conflict``
     for the owner hold, never a guided retry. With protections, every nonempty
     review-fix diff is verified whatever the mode or label, and each verification
-    receives one fresh whole-PR measurement from ``size_measure``."""
+    receives one fresh whole-PR measurement from ``size_measure``.
+
+    ``base_branch`` is the pull request's base branch name (or a callable that
+    returns it, called only when needed); a ``BLOCKED: instruction …`` reason is
+    located in that branch's instruction files (:func:`_blocked_detail`), read
+    from the remote that points at ``base_repo``, the pull request's base
+    repository (likewise a string or a callable); without it nothing is read.
+    ``base_oid`` is the base branch's tip as GitHub reports it (``baseRefOid``,
+    likewise): when the base branch cannot be fetched, the cached tracking ref
+    is read only if it is that commit."""
     protections = tuple(protections)
     allowances = tuple(allowances)
     snap = snapshot_worktree(cwd)
@@ -2830,8 +3162,14 @@ def apply_fix(
             # the pre-feature transient-failed — so the guided path stays consistent
             # with the SKIP / fail-open retries and the PR's documented semantics.
             blocked_reason = _fixer_blocked_reason(stdout)
-            if blocked_reason is None and skip_line and _is_refusal_skip(skip_line):
-                blocked_reason = skip_line.strip()
+            # A SKIP that calls the finding real is rerouted too: the finding
+            # stands, so the thread must stay open for a person.
+            skip_reason = skip_line.strip()[len("SKIP:"):].strip() if skip_line else ""
+            admits_real = False
+            if blocked_reason is None and skip_line:
+                admits_real = _skip_admits_real(skip_reason)
+                if _is_refusal_skip(skip_line) or admits_real:
+                    blocked_reason = skip_line.strip()
             if blocked_reason is not None:
                 # Restore first (a partial edit may sit in the worktree from before the
                 # failure). rollback_failed arms the poisoned-worktree gate when the
@@ -2855,9 +3193,14 @@ def apply_fix(
                 # Non-guided (first-dispatch) BLOCKED: escalate — the caller maps
                 # transient-failed to a per-comment Ask. The finding was never
                 # evaluated, so there is no rejection to fall back to.
+                detail = (f"The fixer called this finding real but did not fix it: "
+                          f"{skip_reason}" if admits_real
+                          else _blocked_detail(
+                              cwd, blocked_reason, base_branch, base_repo,
+                              base_oid))
                 return FixOutcome(
                     status="transient-failed",
-                    detail=f"BLOCKED: {blocked_reason}",
+                    detail=detail,
                     attempts=total_attempts + attempt,
                     rollback_failed=not trustworthy or snap is None,
                 )

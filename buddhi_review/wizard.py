@@ -2681,7 +2681,7 @@ def step_repo_test_command(repo: str, current: Optional[str], cwd: Optional[str]
     Python repo, wrong for a JS / Go / … repo, which needs its own runner
     (``npx vitest run``, ``go test ./...``). A best-effort command is
     auto-detected from the checkout and offered as the default; a shell command
-    with ``&&`` / ``|`` / ``;`` runs via ``bash -lc`` automatically. Blank keeps
+    with ``&&`` / ``|`` / ``;`` runs via ``bash -c`` automatically. Blank keeps
     whatever is currently configured (an explicit command is preserved; an unset
     repo stays on the auto-detect default) — it never silently wipes a set
     command. Returns the chosen command STRING, or ``None`` to leave it unset
@@ -2693,7 +2693,7 @@ def step_repo_test_command(repo: str, current: Optional[str], cwd: Optional[str]
         "The loop runs this command as its pre-push test gate. Leave it blank to",
         "use the built-in pytest default (python3 -m pytest tests/ -q) — set it for",
         "a non-Python repo that needs its own runner, e.g. `npx vitest run` or",
-        "`go test ./...`. A command with && / | / ; runs via `bash -lc`.",
+        "`go test ./...`. A command with && / | / ; runs via `bash -c`.",
     ], pal, stream)
     if not _is_tty():
         # No TTY → never prompt; keep whatever is already persisted for this repo.

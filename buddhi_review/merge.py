@@ -475,6 +475,40 @@ class PullRequestBase:
         raise _Unresolved(f"no configured git remote points at {repo}" if not matches
                           else f"several git remotes on different hosts point at {repo}")
 
+    def _base_tip(self, remote: str, base: str, current: object,
+                  checkout: str) -> str:
+        """The commit ``refs/remotes/<remote>/<base>`` holds once just ``base`` is
+        fetched into it. When the fetch fails, the existing tracking ref is
+        trusted only if it is exactly `current`, the PR's ``baseRefOid``: a stale
+        one may predate a hook (or a rule) the base has since removed. Raises
+        :class:`_Unresolved` otherwise."""
+        tracking = f"refs/remotes/{remote}/{base}"
+        try:
+            fetched = self._run(["env", "GIT_TERMINAL_PROMPT=0",  # never wait on a credential prompt
+                                 "git", "fetch", "--no-tags", "--quiet", remote,
+                                 f"+refs/heads/{base}:{tracking}"], cwd=checkout)
+            fetch_ok = getattr(fetched, "returncode", 1) == 0
+        except (subprocess.SubprocessError, OSError):
+            fetch_ok = False
+        # ``show-ref --verify`` takes the ref name EXACTLY: ``rev-parse`` would fall
+        # back to ``refs/heads/refs/remotes/<remote>/<base>`` — a branch the PR itself
+        # can create — when the tracking ref does not exist.
+        try:
+            tip = self._output(["git", "show-ref", "--verify", "--hash", tracking],
+                               checkout, "git show-ref").strip()
+        except _Unresolved:
+            raise _Unresolved(f"{tracking} does not exist")
+        if not _SHA_RE.fullmatch(tip):
+            raise _Unresolved(f"{tracking} does not exist")
+        if not fetch_ok:
+            # An unfetched ref is trusted only when GitHub vouches for it: a stale one
+            # may predate a hook the base removed, which the PR could then restore.
+            if not isinstance(current, str) or not _SHA_RE.fullmatch(current):
+                raise _Unresolved(f"could not fetch {base}, and the PR names no base commit")
+            if tip != current:
+                raise _Unresolved(f"could not fetch {base}, and {tracking} is stale")
+        return tip
+
     def _resolve(self, checkout: str) -> str:
         argv = ["gh", "pr", "view", self.pr, "--json", "baseRefName,baseRefOid,url"]
         if self.repo:
@@ -497,32 +531,7 @@ class PullRequestBase:
         remote = self._remote(repo, _host(from_url), checkout)
         if not _REF_NAME_RE.fullmatch(remote) or remote.startswith("-"):
             raise _Unresolved(f"no usable git remote points at {repo}")
-        tracking = f"refs/remotes/{remote}/{base}"
-        try:
-            fetched = self._run(["env", "GIT_TERMINAL_PROMPT=0",  # never wait on a credential prompt
-                                 "git", "fetch", "--no-tags", "--quiet", remote,
-                                 f"+refs/heads/{base}:{tracking}"], cwd=checkout)
-            fetch_ok = getattr(fetched, "returncode", 1) == 0
-        except (subprocess.SubprocessError, OSError):
-            fetch_ok = False
-        # ``show-ref --verify`` takes the ref name EXACTLY: ``rev-parse`` would fall
-        # back to ``refs/heads/refs/remotes/<remote>/<base>`` — a branch the PR itself
-        # can create — when the tracking ref does not exist.
-        try:
-            tip = self._output(["git", "show-ref", "--verify", "--hash", tracking],
-                               checkout, "git show-ref").strip()
-        except _Unresolved:
-            raise _Unresolved(f"{tracking} does not exist")
-        if not _SHA_RE.fullmatch(tip):
-            raise _Unresolved(f"{tracking} does not exist")
-        if not fetch_ok:
-            # An unfetched ref is trusted only when GitHub vouches for it: a stale one
-            # may predate a hook the base removed, which the PR could then restore.
-            current = data.get("baseRefOid")
-            if not isinstance(current, str) or not _SHA_RE.fullmatch(current):
-                raise _Unresolved(f"could not fetch {base}, and the PR names no base commit")
-            if tip != current:
-                raise _Unresolved(f"could not fetch {base}, and {tracking} is stale")
+        tip = self._base_tip(remote, base, data.get("baseRefOid"), checkout)
         sha = self._output(["git", "merge-base", "HEAD", tip], checkout,
                            "git merge-base").strip()
         if not _SHA_RE.fullmatch(sha):

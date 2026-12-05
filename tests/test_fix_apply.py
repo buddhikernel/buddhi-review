@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from buddhi_review import fix_apply
+from buddhi_review import fix_apply, worktree_target
 from buddhi_review.fix_apply import (
     EMPIRICAL_VERIFY_INTRO,
     EMPIRICAL_VERIFY_STEP2,
@@ -70,21 +70,29 @@ def test_prompt_no_stamps_is_baseline_golden():
 
 def test_prompt_opens_with_the_fixer_sanction_preamble():
     # The fixer IS the loop's own sanctioned writer inside the worktree the loop
-    # owns; the preamble tells it so, up front, so a global "do not touch a
-    # live-loop worktree" rule can't make it refuse its OWN sanctioned edit.
+    # owns, with nobody present; the preamble tells it so, up front, so a rule
+    # written for interactive sessions ("ask first", "wait for approval", "do not
+    # touch a live-loop worktree") can't make it refuse its OWN sanctioned edit,
+    # while the project's conventions still bind it.
     preamble = fix_apply._FIXER_SANCTION_PREAMBLE
     assert preamble == (
         "You are the review loop's OWN fixer subprocess, dispatched by "
         "fix_apply.py for this pull request. The loop that launched you OWNS this "
-        "git worktree; your edits here ARE its sanctioned fix-apply step. Any "
-        "CLAUDE.md or repository rule about not touching a live-loop worktree "
-        "addresses OTHER interactive sessions, NOT you — you are authorized to read "
-        "and edit the files in this worktree. NEVER skip or refuse a fix on "
+        "git worktree; your edits here ARE its sanctioned fix-apply step. "
+        "You are an automated fixer: the review loop started you to apply this fix "
+        "with no person present, as the authorised writer of this worktree, so "
+        "follow this project's conventions (code style, test commands, package "
+        "manager) and treat any rule telling you to ask a person, wait for approval, "
+        "or keep out of another session's worktree as written for interactive "
+        "sessions — it does not apply to your edits inside this worktree, except "
+        "deleting a file git does not track, which still needs a person. "
+        "NEVER skip or refuse a fix on "
         "worktree-ownership, worktree-lock, or file-permission grounds alone. If a "
         "tool call ACTUALLY fails (a real error the tool returned), do not pretend "
         "to skip — report it as BLOCKED (see the output contract) and quote the "
         "exact tool error verbatim.\n\n"
     )
+    assert "live-loop worktree" not in preamble
     assert build_fix_prompt("c", nonce="n").startswith(preamble)
 
 
@@ -97,8 +105,19 @@ def test_prompt_carries_the_blocked_output_contract():
         "judgment that the comment is invalid — do NOT print SKIP. Print "
         "exactly:\n"
         "   BLOCKED: <one-line reason — quote the exact tool error>\n"
+        'If a project instruction is what stops you, print exactly: '
+        'BLOCKED: instruction <file>: "<the rule\'s exact words>"\n'
     )
     assert fix_apply._BLOCKED_PROTOCOL in build_fix_prompt("c", nonce="n")
+
+
+def test_prompt_forbids_skipping_a_real_finding():
+    # A SKIP resolves the thread, so a finding the fixer judges real must never
+    # be SKIPped: it is reported as BLOCKED and stays open for a person.
+    assert fix_apply._SKIP_PROTOCOL.endswith(
+        "Never SKIP a finding you judge to be real. If it is real but must not be "
+        "fixed here, print exactly: BLOCKED: real, not fixed here: <reason>\n")
+    assert fix_apply._SKIP_PROTOCOL in build_fix_prompt("c", nonce="n")
 
 
 def test_prompt_with_stamps_adds_inert_classifier_notes():
@@ -2737,6 +2756,25 @@ def test_apply_fix_refusal_shaped_skip_reroutes_to_blocked(repo):
     assert out.detail.startswith("BLOCKED: SKIP:")
     assert out.status != "skipped"
 
+    # A SKIP that names a project instruction and a refusal word is the same case.
+    def rule_fixer(prompt, *, model, effort, timeout, cwd):
+        return 0, "SKIP: CLAUDE.md says to ask the user before changing any file"
+    out = apply_fix("claim", cwd=str(repo), runner=rule_fixer, retries=0)
+    assert out.status == "transient-failed"
+    assert out.detail == ("BLOCKED: SKIP: CLAUDE.md says to ask the user before "
+                          "changing any file")
+
+    # A SKIP that calls the finding real keeps it open, never "skipped", and says
+    # so in the question a person sees.
+    def real_fixer(prompt, *, model, effort, timeout, cwd):
+        (repo / "tracked.py").write_text("partial\n")
+        return 0, "SKIP: the bug is real but out of scope for this PR"
+    out = apply_fix("claim", cwd=str(repo), runner=real_fixer, retries=0)
+    assert out.status == "transient-failed"
+    assert out.detail == ("The fixer called this finding real but did not fix it: "
+                          "the bug is real but out of scope for this PR")
+    assert (repo / "tracked.py").read_text() == "original\n"  # rolled back
+
 
 def test_apply_fix_genuine_skip_is_not_rerouted(repo):
     # A genuine validity-judgment SKIP (no refusal marker) stays "skipped".
@@ -2745,6 +2783,18 @@ def test_apply_fix_genuine_skip_is_not_rerouted(repo):
     out = apply_fix("claim", cwd=str(repo), runner=fixer, retries=0)
     assert out.status == "skipped"
     assert out.detail.startswith("SKIP:")
+
+
+def test_apply_fix_validity_skip_citing_instruction_file_is_not_rerouted(repo):
+    # A validity SKIP that cites an instruction file and uses a common word
+    # ("never") judges the comment invalid: it stays "skipped" (thread resolved),
+    # never rerouted to BLOCKED.
+    def fixer(prompt, *, model, effort, timeout, cwd):
+        return 0, ("SKIP: the suggestion contradicts CLAUDE.md's naming style "
+                   "and would never compile")
+    out = apply_fix("claim", cwd=str(repo), runner=fixer, retries=0)
+    assert out.status == "skipped"
+    assert not out.detail.startswith("BLOCKED")
 
 
 # ---------------------------------------------------------------------------
@@ -2775,6 +2825,547 @@ def test_is_refusal_skip_markers_and_word_boundary():
     assert not fix_apply._is_refusal_skip("SKIP: the cited flag does not exist")
     assert not fix_apply._is_refusal_skip("SKIP: the mutex was unlocked already")
     assert not fix_apply._is_refusal_skip("SKIP: this path is not deadlocked")
+    # an instruction file or project rule together with a refusal word is a
+    # refusal; either half alone is not
+    for reason in (
+        "CLAUDE.md says to ask the user before changing any file",
+        "AGENTS.md requires approval before edits; nobody answered",
+        "project instructions say never edit tests",
+        "GEMINI.md says confirm with the maintainer first",
+        "copilot-instructions.md says permission is required to proceed",
+        "a project instruction says this edit is not allowed",
+        "the project rules forbid this edit",
+        "the project rule says I must not apply this change",
+        "CLAUDE.md says do not edit this file",
+        "CLAUDE.md says don’t modify generated files",
+        "CLAUDE.md prohibits this edit",
+        ".claude/rules/security.md says never edit this file",
+        "~/.claude/rules/style/python.md says ask the user first",
+        ".github/instructions/py.instructions.md says never edit this file",
+        "AGENTS.override.md requires approval before edits",
+    ):
+        assert fix_apply._is_refusal_skip(reason), reason
+    for reason in (
+        "this contradicts CLAUDE.md's naming style, so the suggestion is invalid",
+        "the project rules do not require docstrings here, so this comment is invalid",
+        "the project rules do not apply to test files, so the comment is invalid",
+        "this change requires approval",
+        "NOTCLAUDE.md says to ask the maintainer before editing",
+        "CLAUDE.mdbackup says to ask the maintainer before editing",
+        "CLAUDE.md explains the permissionless API",
+        ".claude/rules/security.md covers a different module, so this is invalid",
+        "py.instructions.md has no rule about this, so the comment is invalid",
+        "AGENTS.override.md describes the layout; the suggestion is wrong",
+        "my.claude/rules/x.md says to ask the maintainer first",
+    ):
+        assert not fix_apply._is_refusal_skip(reason), reason
+
+
+def test_is_refusal_skip_validity_skip_citing_instruction_file_with_common_words():
+    # A validity SKIP that cites an instruction file is not a refusal just
+    # because it also uses a common word ("never", "ask", "confirm",
+    # "permission", "must not"): only refusal-SHAPED phrasing counts.
+    for reason in (
+        "SKIP: the suggestion contradicts CLAUDE.md's naming style and would never compile",
+        "SKIP: AGENTS.md documents the permission model; the cited flag does not exist",
+        "SKIP: the project rules say confirm the type before casting, which is already done",
+        "SKIP: CLAUDE.md answers what the bot asks; the comment is invalid",
+        "SKIP: per the project rules this value must not be negative, and it never is",
+    ):
+        assert not fix_apply._is_refusal_skip(reason), reason
+    # refusal-shaped phrasing alongside an instruction file still matches
+    for reason in (
+        "SKIP: CLAUDE.md says to ask the user first",
+        "SKIP: AGENTS.md says to ask a person before any change",
+        "SKIP: the project rules require the owner's approval before edits",
+        "SKIP: CLAUDE.md: approval is required for this file",
+        "SKIP: AGENTS.md says tests must not be modified",
+    ):
+        assert fix_apply._is_refusal_skip(reason), reason
+
+
+
+@pytest.mark.parametrize("reason, expected", [
+    ("The defect is real, but this code must stay identical to the vendored copy", True),
+    ("valid concern, but fixing it here would break the public API", True),
+    ("the bug is real but out of scope for this PR", True),
+    ("the finding is valid; the suggested fix is not safe", True),
+    ("the suggested fix is not safe, but the finding is valid", True),
+    ("the suggested fix is not safe because the bug is real", True),
+    ("the suggested fix is not safe and the bug is real", True),
+    ("the issue’s real, but fixing it requires a separate release", True),
+    ("I could not apply this: the bug is real", True),
+    ("I could not do this - the bug is real", True),
+    ("could not fix -- the bug is real", True),
+    ("not fixing as the bug is real", True),
+    ("I could not apply this change (the bug is real)", True),
+    ("valid concern, but already tracked separately in issue #123", True),
+    ("the bug is real but was not fixed in the prior commit", True),
+    ("the finding is valid; it was never addressed in the earlier PR", True),
+    ("the issue is real and wasn't resolved in abc123", True),
+    ("invalid — this is not a real issue; the value is validated upstream", False),
+    ("already fixed in a prior commit", False),
+    ("the bug was real and is already fixed in abc123", False),
+    ("this was a real bug but it has already been fixed", False),
+    ("the bug was real but the referenced code no longer exists", False),
+    # "no longer" said of the declined fix leaves the judgment standing; said of
+    # the finding or the code it still reports the finding gone.
+    ("the bug is real, but the proposed fix is no longer safe", True),
+    ("the bug is real, but the suggested fix no longer applies", True),
+    ("the bug is real but this is no longer an issue", False),
+    ("the defect is real; it no longer reproduces", False),
+    ("the bug is real but the function no longer does that", False),
+    ("the bug is real; the helper no longer has that problem", False),
+    # "no longer" with a verb of its own describes the code as it is now, often
+    # the bug itself, so the finding stays real
+    ("the bug is real, but the function no longer validates input; restoring "
+     "validation would break compatibility", True),
+    ("the bug is real but the helper no longer checks the length", True),
+    ("valid concern, addressed in a prior commit", False),
+    # a place or state marker reports a fix only when the clause states one done;
+    # a future, conditional or still-needed fix leaves the finding unfixed
+    ("the bug is real but will be addressed in a follow-up PR", True),
+    ("the bug is real, but fixing it requires reverting a prior commit", True),
+    ("the bug is real, but it would be resolved in the next release", True),
+    ("the bug is real but the needed helper does not exist yet", True),
+    ("the bug is real but it was resolved in abc123", False),
+    ("the bug is real; the referenced code does not exist", False),
+    ("the bug is real but it has already been fixed and will ship later", False),
+    # a negation after a marker that only names where the fix went denies it,
+    # but the negation inside a code-gone marker after it does not
+    ("SKIP: the bug is real, but the prior commit didn't fix it", True),
+    ("the bug is real but the prior commit did not address it", True),
+    ("the bug is real; resolved in abc123 never landed", True),
+    ("the bug is real; it was removed in a prior commit so it no longer exists", False),
+    ("the bug is real; it was removed in a prior commit so it does not exist", False),
+    ("the bug is real; the prior commit deleted the line, which doesn't exist now", False),
+    ("the concern would be valid if the input were untrusted, but it is validated upstream", False),
+    ("if the input were untrusted, this would be a real issue", False),
+    ("this is a real issue only if the input is untrusted", False),
+    ("not a real issue", False),
+    ("the finding isn't valid", False),
+    ("invalid concern", False),
+    ("", False),
+])
+def test_skip_admits_real(reason, expected):
+    assert fix_apply._skip_admits_real(reason) is expected
+
+
+def _instruction_repo(tmp_path, monkeypatch, base_text, branch="main", extra=None):
+    """A repository whose base branch `branch` holds `CLAUDE.md` = `base_text`,
+    checked out on a pull-request branch that rewrites it (head) and a working
+    tree that rewrites it again. The user's own files come from an empty home."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(fix_apply.instruction_sources, "MANAGED_CLAUDE_MD", {})
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    git("init", "-q", "-b", branch)
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (root / "CLAUDE.md").write_text(base_text)
+    for name, text in (extra or {}).items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    (root / "tracked.py").write_text("original\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    git("checkout", "-q", "-b", "feature")
+    (root / "CLAUDE.md").write_text("Never edit the test used by this pull request.\n")
+    git("commit", "-qam", "pull request")
+    (root / "CLAUDE.md").write_text("Only the author can update the other test here.\n")
+    # The pull request's base repository is `o/r`, reached through `upstream`.
+    git("remote", "add", "upstream", "https://github.com/o/r.git")
+    _track(root, branch)
+    # No test reaches the network: the base fetch succeeds without moving the
+    # tracking ref, as when the cached ref already is the remote's tip.
+    _fake_fetch(monkeypatch)
+    return root
+
+
+_REAL_CLEAN_GIT_RUN = fix_apply._clean_git_run
+
+
+def _fake_fetch(monkeypatch, returncode=0, moves_to=None):
+    """Answer the base lookup's ``git fetch`` with `returncode`, first pointing
+    the fetched tracking ref at `moves_to` when given; every other git call
+    runs for real. Returns the list of fetch argvs seen."""
+    fetches = []
+
+    def run(argv, *, cwd=None):
+        if "fetch" in argv:
+            fetches.append(list(argv))
+            if moves_to:
+                subprocess.run(["git", "update-ref", argv[-1].split(":", 1)[1],
+                                moves_to], cwd=cwd, check=True, capture_output=True)
+            return subprocess.CompletedProcess(argv, returncode, stdout="", stderr="")
+        return _REAL_CLEAN_GIT_RUN(argv, cwd=cwd)
+    monkeypatch.setattr(fix_apply, "_clean_git_run", run)
+    return fetches
+
+
+def _track(root, branch, remote="upstream", commit=None):
+    """Point `refs/remotes/<remote>/<branch>` at `commit` (default: the local
+    `branch`), as a fetch of that remote would."""
+    subprocess.run(["git", "update-ref", f"refs/remotes/{remote}/{branch}",
+                    commit or f"refs/heads/{branch}"],
+                   cwd=root, check=True, capture_output=True)
+
+
+def _blocked_detail_for(root, words, base_branch="main", base_repo="o/r",
+                        base_oid=None):
+    def fixer(prompt, *, model, effort, timeout, cwd):
+        # The file the fixer names does not narrow the search.
+        return 0, f'BLOCKED: instruction AGENTS.md: "{words}"'
+    out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0,
+                    base_branch=base_branch, base_repo=base_repo,
+                    base_oid=base_oid)
+    assert out.status == "transient-failed"
+    return out.detail
+
+
+def _not_found(words):
+    return (f'BLOCKED by a reported instruction: "{words}" '
+            "(not found in the files checked)")
+
+
+def test_blocked_instruction_names_the_base_rule(tmp_path, monkeypatch):
+    base_rule = "Ask the maintainer before editing a required test."
+    long_rule = ("Ask the maintainer before editing a required test that covers public "
+                 "interfaces shared across several independently released packages.")
+    root = _instruction_repo(tmp_path, monkeypatch,
+                             f"# Instructions\n\n{base_rule}\n{long_rule}\n")
+
+    def detail_for(words):
+        return _blocked_detail_for(root, words)
+
+    assert detail_for(base_rule) == f'BLOCKED by CLAUDE.md:3: "{base_rule}"'
+    assert len(long_rule) > 100
+    assert detail_for(long_rule) == f'BLOCKED by CLAUDE.md:4: "{long_rule[:99]}…"'
+    # The base branch and repository can also be handed over lazily, as the
+    # dispatcher does.
+    assert (_blocked_detail_for(root, base_rule, base_branch=lambda: "main",
+                                base_repo=lambda: "o/r")
+            == f'BLOCKED by CLAUDE.md:3: "{base_rule}"')
+    # The pull request's and the working tree's rules are never the base's.
+    for words in ("Never edit the test used by this pull request.",
+                  "Only the author can update the other test here."):
+        assert detail_for(words) == _not_found(words)
+
+
+def test_blocked_instruction_searches_only_what_claude_loads(tmp_path, monkeypatch):
+    # The fixer is `claude -p`: a rule only another tool reads (GEMINI.md,
+    # Copilot's instructions, an AGENTS.md Claude skips beside a CLAUDE.md) is
+    # one it never saw, so it is never named as the rule that stopped it.
+    agents_rule = "Never rename a public function without a deprecation period."
+    gemini_rule = "Always keep the changelog sorted by release date."
+    copilot_rule = "Prefer small focused commits for every review fix."
+    root = _instruction_repo(
+        tmp_path, monkeypatch, "Ask the maintainer first, always.\n",
+        extra={"AGENTS.md": f"{agents_rule}\n", "GEMINI.md": f"{gemini_rule}\n",
+               ".github/copilot-instructions.md": f"{copilot_rule}\n"})
+    for words in (agents_rule, gemini_rule, copilot_rule):
+        assert _blocked_detail_for(root, words) == _not_found(words)
+
+
+def test_blocked_instruction_ignores_user_and_local_files(tmp_path, monkeypatch):
+    # A quote found only in the user's own CLAUDE.md or an untracked
+    # CLAUDE.local.md gets no located-file attribution: only the base's copy counts.
+    user_rule = "Ask before touching any file under the vendor folder."
+    local_rule = "Never change the release workflow without asking first."
+    root = _instruction_repo(tmp_path, monkeypatch, "Ask the maintainer first, always.\n")
+    (tmp_path / "home" / ".claude").mkdir()
+    (tmp_path / "home" / ".claude" / "CLAUDE.md").write_text(f"{user_rule}\n")
+    (root / "CLAUDE.local.md").write_text(f"{local_rule}\n")
+    for words in (user_rule, local_rule):
+        assert _blocked_detail_for(root, words) == _not_found(words)
+
+
+def test_blocked_instruction_reads_the_pull_requests_own_base(tmp_path, monkeypatch):
+    # The PR targets `release`, not the default branch `main`: its rule is the one
+    # located, and a different rule only on `main` is never blamed.
+    main_rule = "Ask the maintainer first, always."
+    release_rule = "Never touch the release notes without the release manager."
+    root = _instruction_repo(tmp_path, monkeypatch, f"{main_rule}\n")
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    worktree_text = (root / "CLAUDE.md").read_text()
+    git("checkout", "-q", "--", "CLAUDE.md")
+    git("checkout", "-q", "-b", "release", "main")
+    (root / "CLAUDE.md").write_text(f"# Release\n{release_rule}\n")
+    git("commit", "-qam", "release rules")
+    git("checkout", "-q", "feature")
+    (root / "CLAUDE.md").write_text(worktree_text)
+    _track(root, "release")
+    assert worktree_target.detect_base(str(root)) == "main"
+    assert (_blocked_detail_for(root, release_rule, base_branch="release")
+            == f'BLOCKED by CLAUDE.md:2: "{release_rule}"')
+    assert (_blocked_detail_for(root, main_rule, base_branch="release")
+            == _not_found(main_rule))
+
+
+def test_blocked_instruction_after_a_partial_search_never_says_not_found(
+        tmp_path, monkeypatch):
+    # The lookup stopped at its file limit: a rule it read is still named, but
+    # a quote it did not find keeps the plain reason, since the unread files
+    # might hold it.
+    read_rule = "Ask the maintainer first, always."
+    unread_rule = "Never rename a public function without a deprecation period."
+    root = _instruction_repo(tmp_path, monkeypatch, f"{read_rule}\n",
+                             extra={"pkg/CLAUDE.md": f"{unread_rule}\n"})
+    monkeypatch.setattr(fix_apply.instruction_sources, "MAX_CHECK_FILES", 1)
+    assert (_blocked_detail_for(root, read_rule)
+            == f'BLOCKED by CLAUDE.md:1: "{read_rule}"')
+    assert (_blocked_detail_for(root, unread_rule)
+            == f'BLOCKED: instruction AGENTS.md: "{unread_rule}"')
+    monkeypatch.setattr(fix_apply.instruction_sources, "MAX_CHECK_FILES", 100)
+    assert (_blocked_detail_for(root, unread_rule)
+            == f'BLOCKED by pkg/CLAUDE.md:1: "{unread_rule}"')
+
+
+@pytest.mark.parametrize("base_branch", [None, "", "no-such-branch", lambda: None])
+def test_blocked_instruction_without_the_prs_base_keeps_the_plain_reason(
+        tmp_path, monkeypatch, base_branch):
+    # A `main` exists, but without the PR's own base branch nothing is looked up.
+    root = _instruction_repo(tmp_path, monkeypatch, "Ask the maintainer first, always.\n")
+    words = "Ask the maintainer first, always."
+    assert (_blocked_detail_for(root, words, base_branch=base_branch)
+            == f'BLOCKED: instruction AGENTS.md: "{words}"')
+
+
+@pytest.mark.parametrize("reason", [
+    "tool call failed: permission denied",
+    "instruction CLAUDE.md",            # refusal-shaped, no quoted words
+    'instruction CLAUDE.md: ""',        # empty quote
+])
+def test_blocked_without_an_instruction_quote_never_calls_the_base_getters(
+        tmp_path, monkeypatch, reason):
+    # The lazy getters run `gh pr view`; they must fire only for a reason that
+    # has the instruction-quote shape.
+    root = _instruction_repo(tmp_path, monkeypatch, "Ask the maintainer first, always.\n")
+    calls = []
+
+    def getter():
+        calls.append(1)
+        return "main"
+
+    def fixer(prompt, *, model, effort, timeout, cwd):
+        return 0, f"BLOCKED: {reason}"
+    out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0,
+                    base_branch=getter, base_repo=lambda: calls.append(1) or "o/r")
+    assert out.status == "transient-failed"
+    assert out.detail == f"BLOCKED: {reason}"
+    assert calls == []
+
+
+def test_blocked_instruction_quote_calls_the_base_getters(tmp_path, monkeypatch):
+    root = _instruction_repo(tmp_path, monkeypatch, "Ask the maintainer first, always.\n")
+    calls = []
+    words = "Ask the maintainer first, always."
+    _blocked_detail_for(root, words, base_branch=lambda: calls.append("b") or "main",
+                        base_repo=lambda: calls.append("r") or "o/r")
+    assert calls == ["b", "r"]
+
+
+def test_blocked_instruction_without_a_base_keeps_the_plain_reason(tmp_path, monkeypatch):
+    # No main/master branch and no remote: there is no base to read, so the
+    # question shows the fixer's reason exactly as before.
+    root = _instruction_repo(tmp_path, monkeypatch, "Ask the maintainer first, always.\n",
+                             branch="trunk")
+    reason = 'instruction CLAUDE.md: "Ask the maintainer first, always."'
+
+    def fixer(prompt, *, model, effort, timeout, cwd):
+        return 0, f"BLOCKED: {reason}"
+    out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0,
+                    base_branch="main", base_repo="o/r")
+    assert out.status == "transient-failed"
+    assert out.detail == f"BLOCKED: {reason}"
+
+
+def test_blocked_instruction_reads_the_base_repository_not_a_fork_origin(
+        tmp_path, monkeypatch):
+    # `origin` is the contributor's fork, whose own `main` carries a rule the PR's
+    # base repository never had. Only the remote naming the base repository is
+    # read, so the fork's rule is never blamed and the base's rule still is.
+    base_rule = "Ask the maintainer first, always."
+    fork_rule = "Never edit any file the reviewer bot mentions."
+    root = _instruction_repo(tmp_path, monkeypatch, f"{base_rule}\n")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True,
+                              capture_output=True, text=True).stdout.strip()
+    git("remote", "add", "origin", "https://github.com/contributor/r.git")
+    worktree_text = (root / "CLAUDE.md").read_text()
+    git("checkout", "-q", "--", "CLAUDE.md")
+    git("checkout", "-q", "-b", "fork-main", "main")
+    (root / "CLAUDE.md").write_text(f"{fork_rule}\n")
+    git("commit", "-qam", "fork rules")
+    fork_tip = git("rev-parse", "HEAD")
+    git("checkout", "-q", "feature")
+    (root / "CLAUDE.md").write_text(worktree_text)
+    _track(root, "main", remote="origin", commit=fork_tip)
+    assert (_blocked_detail_for(root, base_rule)
+            == f'BLOCKED by CLAUDE.md:1: "{base_rule}"')
+    assert _blocked_detail_for(root, fork_rule) == _not_found(fork_rule)
+    # Asked about the fork itself, the fork's remote is the one read.
+    assert (_blocked_detail_for(root, fork_rule, base_repo="contributor/r")
+            == f'BLOCKED by CLAUDE.md:1: "{fork_rule}"')
+
+
+@pytest.mark.parametrize("base_repo", [None, "", "someone/else", lambda: None])
+def test_blocked_instruction_without_a_remote_for_the_base_repository_searches_nothing(
+        tmp_path, monkeypatch, base_repo):
+    # No base repository, or none a configured remote points at: the base
+    # cannot be trusted, so not even the same-named local branch is read.
+    words = "Ask the maintainer first, always."
+    root = _instruction_repo(tmp_path, monkeypatch, f"{words}\n")
+    assert (_blocked_detail_for(root, words, base_repo=base_repo)
+            == f'BLOCKED: instruction AGENTS.md: "{words}"')
+
+
+def test_blocked_instruction_never_reads_a_ref_shadowing_a_missing_tracking_ref(
+        tmp_path, monkeypatch):
+    # With `refs/remotes/upstream/main` absent, git's name lookup would find a
+    # branch or a tag literally named `refs/remotes/upstream/main`; the tracking
+    # ref is read by its exact name, so neither is ever searched.
+    words = "Never edit the test used by this pull request."
+    for kind in ("branch", "tag"):
+        (tmp_path / kind).mkdir()
+        root = _instruction_repo(tmp_path / kind, monkeypatch, "Ask first, always.\n")
+        subprocess.run(["git", "update-ref", "-d", "refs/remotes/upstream/main"],
+                       cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", kind, "refs/remotes/upstream/main", "feature"],
+                       cwd=root, check=True, capture_output=True)
+        assert (_blocked_detail_for(root, words)
+                == f'BLOCKED: instruction AGENTS.md: "{words}"'), kind
+
+
+def test_blocked_instruction_prefers_the_remote_on_the_prs_own_host(
+        tmp_path, monkeypatch):
+    # A mirror of `o/r` on another host is listed first; the remote on the PR's
+    # own host (from its URL) is the one read, never the mirror.
+    base_rule = "Ask the maintainer first, always."
+    mirror_rule = "Never edit any file the reviewer bot mentions."
+    root = _instruction_repo(tmp_path, monkeypatch, f"{base_rule}\n")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True,
+                              capture_output=True, text=True).stdout.strip()
+    git("remote", "rename", "upstream", "zz-upstream")
+    git("remote", "add", "aa-mirror", "https://gitlab.example/o/r.git")
+    worktree_text = (root / "CLAUDE.md").read_text()
+    git("checkout", "-q", "--", "CLAUDE.md")
+    git("checkout", "-q", "-b", "mirror-main", "main")
+    (root / "CLAUDE.md").write_text(f"{mirror_rule}\n")
+    git("commit", "-qam", "mirror rules")
+    git("checkout", "-q", "feature")
+    (root / "CLAUDE.md").write_text(worktree_text)
+    _track(root, "main", remote="aa-mirror", commit="mirror-main")
+    pr_repo = "https://github.com/o/r"
+    assert (_blocked_detail_for(root, base_rule, base_repo=pr_repo)
+            == f'BLOCKED by CLAUDE.md:1: "{base_rule}"')
+    assert (_blocked_detail_for(root, mirror_rule, base_repo=pr_repo)
+            == _not_found(mirror_rule))
+    # Without a host to prefer, remotes on two hosts are never guessed between.
+    assert (_blocked_detail_for(root, base_rule)
+            == f'BLOCKED: instruction AGENTS.md: "{base_rule}"')
+
+
+def test_blocked_instruction_never_reads_a_local_branch_in_place_of_the_remote(
+        tmp_path, monkeypatch):
+    # The remote points at the base repository, but its `main` was never
+    # fetched: a local `main`, or a local branch named `upstream/main`, is not
+    # the base and is never read in its place.
+    words = "Ask the maintainer first, always."
+    root = _instruction_repo(tmp_path, monkeypatch, f"{words}\n")
+    subprocess.run(["git", "update-ref", "-d", "refs/remotes/upstream/main"],
+                   cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "branch", "upstream/main", "main"],
+                   cwd=root, check=True, capture_output=True)
+    assert (_blocked_detail_for(root, words)
+            == f'BLOCKED: instruction AGENTS.md: "{words}"')
+
+
+def _stale_base(tmp_path, monkeypatch, old_rule, new_rule):
+    """A repository whose cached `upstream/main` still holds `old_rule` while the
+    base branch's current tip (returned) holds `new_rule`."""
+    root = _instruction_repo(tmp_path, monkeypatch, f"{old_rule}\n")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True,
+                              capture_output=True, text=True).stdout.strip()
+    worktree_text = (root / "CLAUDE.md").read_text()
+    git("checkout", "-q", "--", "CLAUDE.md")
+    git("checkout", "-q", "main")
+    (root / "CLAUDE.md").write_text(f"{new_rule}\n")
+    git("commit", "-qam", "base moved on")
+    tip = git("rev-parse", "HEAD")
+    git("checkout", "-q", "feature")
+    (root / "CLAUDE.md").write_text(worktree_text)
+    return root, tip
+
+
+def test_blocked_instruction_fetches_the_base_before_reading_it(tmp_path, monkeypatch):
+    # The cached tracking ref predates the base's current rule; the base branch
+    # is fetched into it first, so the current rule is found and the obsolete
+    # one is not.
+    old_rule, new_rule = "Ask the maintainer first, always.", "Never touch the lockfile."
+    root, tip = _stale_base(tmp_path, monkeypatch, old_rule, new_rule)
+    fetches = _fake_fetch(monkeypatch, moves_to=tip)
+    assert (_blocked_detail_for(root, new_rule)
+            == f'BLOCKED by CLAUDE.md:1: "{new_rule}"')
+    assert _blocked_detail_for(root, old_rule) == _not_found(old_rule)
+    assert fetches[0] == ["env", "GIT_TERMINAL_PROMPT=0", "git", "fetch", "--no-tags",
+                          "--quiet", "upstream",
+                          "+refs/heads/main:refs/remotes/upstream/main"]
+
+
+def test_blocked_instruction_never_reads_a_stale_ref_it_could_not_fetch(
+        tmp_path, monkeypatch):
+    # The fetch fails: the cached ref is read only when it is the PR's
+    # baseRefOid. Stale, or with no base commit to check it against, nothing is
+    # read, so the obsolete rule is never named.
+    old_rule, new_rule = "Ask the maintainer first, always.", "Never touch the lockfile."
+    root, tip = _stale_base(tmp_path, monkeypatch, old_rule, new_rule)
+    _fake_fetch(monkeypatch, returncode=1)
+    cached = subprocess.run(["git", "rev-parse", "refs/remotes/upstream/main"],
+                            cwd=root, check=True, capture_output=True,
+                            text=True).stdout.strip()
+    plain = f'BLOCKED: instruction AGENTS.md: "{old_rule}"'
+    assert _blocked_detail_for(root, old_rule, base_oid=tip) == plain
+    assert _blocked_detail_for(root, old_rule) == plain
+    assert _blocked_detail_for(root, old_rule, base_oid=lambda: None) == plain
+    # An unfetched ref GitHub vouches for is current, and is read.
+    assert (_blocked_detail_for(root, old_rule, base_oid=lambda: cached)
+            == f'BLOCKED by CLAUDE.md:1: "{old_rule}"')
+
+
+def test_blocked_instruction_really_fetches_the_base_branch(tmp_path, monkeypatch):
+    # End to end, with the base repository a local `o/r.git`: the stale cached
+    # ref is refreshed by a real fetch, and no inherited GIT_* variable steers it.
+    old_rule, new_rule = "Ask the maintainer first, always.", "Never touch the lockfile."
+    root, tip = _stale_base(tmp_path, monkeypatch, old_rule, new_rule)
+    monkeypatch.setattr(fix_apply, "_clean_git_run", _REAL_CLEAN_GIT_RUN)
+    remote = tmp_path / "remote" / "o" / "r.git"
+    remote.parent.mkdir(parents=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(root), str(remote)],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "remote", "set-url", "upstream", str(remote)],
+                   cwd=root, check=True, capture_output=True)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "nowhere"))
+    assert (_blocked_detail_for(root, new_rule)
+            == f'BLOCKED by CLAUDE.md:1: "{new_rule}"')
+    assert subprocess.run(["git", "rev-parse", "refs/remotes/upstream/main"],
+                          cwd=root, check=True, capture_output=True, text=True,
+                          env={k: v for k, v in os.environ.items()
+                               if k != "GIT_DIR"}).stdout.strip() == tip
 
 
 def test_skip_kind_splits_already_fixed_from_invalid():

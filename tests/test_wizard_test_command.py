@@ -133,11 +133,11 @@ def test_no_detection_prompt_names_the_pytest_default(monkeypatch):
 
 
 def test_panel_states_the_shell_operator_behaviour(monkeypatch):
-    """The panel tells the operator that a `&&`/`|`/`;` command runs via bash -lc —
+    """The panel tells the operator that a `&&`/`|`/`;` command runs via bash -c —
     the executor rule this step's value feeds. Shared-step wording (parity)."""
     _, out, _ = _drive(None, entered="", monkeypatch=monkeypatch)
     assert "Per-repo — Test command" in out
-    assert "A command with && / | / ; runs via `bash -lc`." in out
+    assert "A command with && / | / ; runs via `bash -c`." in out
 
 
 # ── The config readers the step writes into ────────────────────────────────────
