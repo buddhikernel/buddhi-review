@@ -2880,6 +2880,23 @@ def test_is_refusal_skip_markers_and_word_boundary():
     ("the defect is real; it no longer reproduces", False),
     ("the bug is real but the function no longer does that", False),
     ("valid concern, addressed in a prior commit", False),
+    # a place or state marker reports a fix only when the clause states one done;
+    # a future, conditional or still-needed fix leaves the finding unfixed
+    ("the bug is real but will be addressed in a follow-up PR", True),
+    ("the bug is real, but fixing it requires reverting a prior commit", True),
+    ("the bug is real, but it would be resolved in the next release", True),
+    ("the bug is real but the needed helper does not exist yet", True),
+    ("the bug is real but it was resolved in abc123", False),
+    ("the bug is real; the referenced code does not exist", False),
+    ("the bug is real but it has already been fixed and will ship later", False),
+    # a negation after a marker that only names where the fix went denies it,
+    # but the negation inside a code-gone marker after it does not
+    ("SKIP: the bug is real, but the prior commit didn't fix it", True),
+    ("the bug is real but the prior commit did not address it", True),
+    ("the bug is real; resolved in abc123 never landed", True),
+    ("the bug is real; it was removed in a prior commit so it no longer exists", False),
+    ("the bug is real; it was removed in a prior commit so it does not exist", False),
+    ("the bug is real; the prior commit deleted the line, which doesn't exist now", False),
     ("the concern would be valid if the input were untrusted, but it is validated upstream", False),
     ("if the input were untrusted, this would be a real issue", False),
     ("this is a real issue only if the input is untrusted", False),
@@ -2924,7 +2941,31 @@ def _instruction_repo(tmp_path, monkeypatch, base_text, branch="main", extra=Non
     # The pull request's base repository is `o/r`, reached through `upstream`.
     git("remote", "add", "upstream", "https://github.com/o/r.git")
     _track(root, branch)
+    # No test reaches the network: the base fetch succeeds without moving the
+    # tracking ref, as when the cached ref already is the remote's tip.
+    _fake_fetch(monkeypatch)
     return root
+
+
+_REAL_CLEAN_GIT_RUN = fix_apply._clean_git_run
+
+
+def _fake_fetch(monkeypatch, returncode=0, moves_to=None):
+    """Answer the base lookup's ``git fetch`` with `returncode`, first pointing
+    the fetched tracking ref at `moves_to` when given; every other git call
+    runs for real. Returns the list of fetch argvs seen."""
+    fetches = []
+
+    def run(argv, *, cwd=None):
+        if "fetch" in argv:
+            fetches.append(list(argv))
+            if moves_to:
+                subprocess.run(["git", "update-ref", argv[-1].split(":", 1)[1],
+                                moves_to], cwd=cwd, check=True, capture_output=True)
+            return subprocess.CompletedProcess(argv, returncode, stdout="", stderr="")
+        return _REAL_CLEAN_GIT_RUN(argv, cwd=cwd)
+    monkeypatch.setattr(fix_apply, "_clean_git_run", run)
+    return fetches
 
 
 def _track(root, branch, remote="upstream", commit=None):
@@ -2935,12 +2976,14 @@ def _track(root, branch, remote="upstream", commit=None):
                    cwd=root, check=True, capture_output=True)
 
 
-def _blocked_detail_for(root, words, base_branch="main", base_repo="o/r"):
+def _blocked_detail_for(root, words, base_branch="main", base_repo="o/r",
+                        base_oid=None):
     def fixer(prompt, *, model, effort, timeout, cwd):
         # The file the fixer names does not narrow the search.
         return 0, f'BLOCKED: instruction AGENTS.md: "{words}"'
     out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0,
-                    base_branch=base_branch, base_repo=base_repo)
+                    base_branch=base_branch, base_repo=base_repo,
+                    base_oid=base_oid)
     assert out.status == "transient-failed"
     return out.detail
 
@@ -3206,6 +3249,81 @@ def test_blocked_instruction_never_reads_a_local_branch_in_place_of_the_remote(
                    cwd=root, check=True, capture_output=True)
     assert (_blocked_detail_for(root, words)
             == f'BLOCKED: instruction AGENTS.md: "{words}"')
+
+
+def _stale_base(tmp_path, monkeypatch, old_rule, new_rule):
+    """A repository whose cached `upstream/main` still holds `old_rule` while the
+    base branch's current tip (returned) holds `new_rule`."""
+    root = _instruction_repo(tmp_path, monkeypatch, f"{old_rule}\n")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True,
+                              capture_output=True, text=True).stdout.strip()
+    worktree_text = (root / "CLAUDE.md").read_text()
+    git("checkout", "-q", "--", "CLAUDE.md")
+    git("checkout", "-q", "main")
+    (root / "CLAUDE.md").write_text(f"{new_rule}\n")
+    git("commit", "-qam", "base moved on")
+    tip = git("rev-parse", "HEAD")
+    git("checkout", "-q", "feature")
+    (root / "CLAUDE.md").write_text(worktree_text)
+    return root, tip
+
+
+def test_blocked_instruction_fetches_the_base_before_reading_it(tmp_path, monkeypatch):
+    # The cached tracking ref predates the base's current rule; the base branch
+    # is fetched into it first, so the current rule is found and the obsolete
+    # one is not.
+    old_rule, new_rule = "Ask the maintainer first, always.", "Never touch the lockfile."
+    root, tip = _stale_base(tmp_path, monkeypatch, old_rule, new_rule)
+    fetches = _fake_fetch(monkeypatch, moves_to=tip)
+    assert (_blocked_detail_for(root, new_rule)
+            == f'BLOCKED by CLAUDE.md:1: "{new_rule}"')
+    assert _blocked_detail_for(root, old_rule) == _not_found(old_rule)
+    assert fetches[0] == ["env", "GIT_TERMINAL_PROMPT=0", "git", "fetch", "--no-tags",
+                          "--quiet", "upstream",
+                          "+refs/heads/main:refs/remotes/upstream/main"]
+
+
+def test_blocked_instruction_never_reads_a_stale_ref_it_could_not_fetch(
+        tmp_path, monkeypatch):
+    # The fetch fails: the cached ref is read only when it is the PR's
+    # baseRefOid. Stale, or with no base commit to check it against, nothing is
+    # read, so the obsolete rule is never named.
+    old_rule, new_rule = "Ask the maintainer first, always.", "Never touch the lockfile."
+    root, tip = _stale_base(tmp_path, monkeypatch, old_rule, new_rule)
+    _fake_fetch(monkeypatch, returncode=1)
+    cached = subprocess.run(["git", "rev-parse", "refs/remotes/upstream/main"],
+                            cwd=root, check=True, capture_output=True,
+                            text=True).stdout.strip()
+    plain = f'BLOCKED: instruction AGENTS.md: "{old_rule}"'
+    assert _blocked_detail_for(root, old_rule, base_oid=tip) == plain
+    assert _blocked_detail_for(root, old_rule) == plain
+    assert _blocked_detail_for(root, old_rule, base_oid=lambda: None) == plain
+    # An unfetched ref GitHub vouches for is current, and is read.
+    assert (_blocked_detail_for(root, old_rule, base_oid=lambda: cached)
+            == f'BLOCKED by CLAUDE.md:1: "{old_rule}"')
+
+
+def test_blocked_instruction_really_fetches_the_base_branch(tmp_path, monkeypatch):
+    # End to end, with the base repository a local `o/r.git`: the stale cached
+    # ref is refreshed by a real fetch, and no inherited GIT_* variable steers it.
+    old_rule, new_rule = "Ask the maintainer first, always.", "Never touch the lockfile."
+    root, tip = _stale_base(tmp_path, monkeypatch, old_rule, new_rule)
+    monkeypatch.setattr(fix_apply, "_clean_git_run", _REAL_CLEAN_GIT_RUN)
+    remote = tmp_path / "remote" / "o" / "r.git"
+    remote.parent.mkdir(parents=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(root), str(remote)],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "remote", "set-url", "upstream", str(remote)],
+                   cwd=root, check=True, capture_output=True)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "nowhere"))
+    assert (_blocked_detail_for(root, new_rule)
+            == f'BLOCKED by CLAUDE.md:1: "{new_rule}"')
+    assert subprocess.run(["git", "rev-parse", "refs/remotes/upstream/main"],
+                          cwd=root, check=True, capture_output=True, text=True,
+                          env={k: v for k, v in os.environ.items()
+                               if k != "GIT_DIR"}).stdout.strip() == tip
 
 
 def test_skip_kind_splits_already_fixed_from_invalid():

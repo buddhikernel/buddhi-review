@@ -258,6 +258,27 @@ def test_dispatch_substantive_uses_code_fixer_not_rewriter(monkeypatch):
 _PR_URL = "https://github.com/o/r/pull/7"
 
 
+@pytest.mark.parametrize("oid, want", [
+    ("a" * 40, "a" * 40),
+    ("not-a-sha", None),   # anything but a full sha is never trusted
+    (None, None),
+])
+def test_dispatch_hands_the_fixer_the_prs_base_commit(monkeypatch, oid, want):
+    # The base branch's tip as GitHub reports it rides in the same single gh call.
+    import json
+    stdout = json.dumps({"baseRefName": "main", "baseRefOid": oid, "url": _PR_URL})
+    gh = _FakeGh(view_rc=0, view_stdout=stdout)
+    calls = []
+    monkeypatch.setattr(actuators, "apply_fix",
+                        lambda *a, **k: calls.append(k) or FixOutcome(status="applied"))
+    disp = default_fix_dispatch(cwd="/x", pr="7", repo="o/r", gh_run=gh,
+                                rewrite_runner=lambda p: "new")
+    disp(Comment(id="c1", text="bug", path="a.py"), _result("fix", label="SUBSTANTIVE"))
+    assert gh.calls == []
+    assert calls[0]["base_oid"]() == want and calls[0]["base_branch"]() == "main"
+    assert len(gh.calls) == 1
+
+
 @pytest.mark.parametrize("repo, view_rc, stdout, want", [
     # The base repository is the PR's own URL minus /pull/<n>, host included…
     ("o/r", 0, f'{{"baseRefName": "release", "url": "{_PR_URL}"}}',
@@ -288,9 +309,10 @@ def test_dispatch_hands_the_fixer_the_prs_own_base_lazily(monkeypatch, repo, vie
     assert gh.calls == []
     branch, base_repo = calls[0]["base_branch"], calls[0]["base_repo"]
     assert (branch(), base_repo()) == want and (base_repo(), branch()) == want[::-1]
+    assert calls[0]["base_oid"]() is None  # these PRs report no base commit
     assert len(gh.calls) == 1
     argv = gh.calls[0][0]
-    assert argv[:3] == ["gh", "pr", "view"] and "baseRefName,url" in argv
+    assert argv[:3] == ["gh", "pr", "view"] and "baseRefName,baseRefOid,url" in argv
     if repo:
         assert argv[-2:] == ["-R", repo]
     else:

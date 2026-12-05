@@ -557,22 +557,68 @@ def _skip_no_longer_means_gone(clause: str, at: int) -> bool:
                 and not _SKIP_FIX_SUBJECT_RE.search(before))
 
 
+# The markers that by themselves state a completed fix ("already fixed",
+# "previously fixed"). The other `_ALREADY_FIXED_MARKERS` and `_ALREADY_FIXED_RE`
+# ("addressed in", "resolved in", "prior commit", "does not exist") only name a
+# place or a state, so they report a fix only in a clause with no future,
+# conditional or still-needed wording: "will be addressed in a follow-up PR" and
+# "fixing it requires reverting a prior commit" leave the finding unfixed.
+_SKIP_AFFIRMATIVE_FIX_PREFIXES = ("already ", "previously ")
+_SKIP_PROSPECTIVE_RE = re.compile(
+    r"\b(?:will|would|should|could|can|may|might|must|shall|going\s+to|to\s+be"
+    r"|needs?|needed|requires?|required|requiring|follow[- ]?ups?|later|future"
+    r"|separate(?:ly)?|pending|planned|todo|yet)\b|'ll\b")
+
+
+# The markers that only name where a fix went ("prior commit", "addressed in",
+# "resolved in") are denied by a negation after them in the same clause too
+# ("the prior commit didn't fix it", "addressed in abc123, which never
+# landed" is cut at the comma). The code-gone markers that themselves hold a
+# negation ("no longer", "does not exist", "doesn't exist") are blanked out of
+# those following words first, so "removed in a prior commit so it no longer
+# exists" still reports the fix.
+_SKIP_PLACE_MARKERS = ("prior commit",)
+_SKIP_GONE_NEGATION_MARKERS = (_SKIP_NO_LONGER, "does not exist", "doesn't exist")
+
+
+def _skip_place_denied_after(rest: str) -> bool:
+    """True when `rest`, the words after a place marker in its clause, negate
+    it, ignoring the negation inside a code-gone marker."""
+    for marker in _SKIP_GONE_NEGATION_MARKERS:
+        rest = rest.replace(marker, " " * len(marker))
+    return bool(_SKIP_FIX_NEGATION_RE.search(rest))
+
+
 def _skip_says_already_fixed(low: str) -> bool:
     """True when some clause of the lower-cased SKIP reason says, without a
     negation before it, that the finding was already fixed (the markers
     `skip_kind` reads; "no longer" only when it says the finding or the code is
-    gone)."""
+    gone; a marker that does not itself state a completed fix only in a clause
+    with no future, conditional or still-needed wording; a marker that only
+    names where the fix went also only without a negation after it)."""
     for clause in _SKIP_CLAUSE_SPLIT_RE.split(low):
-        starts = [m.start() for m in _SKIP_REAL_ALREADY_FIXED_RE.finditer(clause)]
-        starts += [m.start() for m in _ALREADY_FIXED_RE.finditer(clause)]
+        settled = not _SKIP_PROSPECTIVE_RE.search(clause)
+        # (start, end of a place marker whose following words may deny it, or None)
+        starts = [(m.start(), None)
+                  for m in _SKIP_REAL_ALREADY_FIXED_RE.finditer(clause)]
+        if settled:
+            starts += [(m.start(), m.end())
+                       for m in _ALREADY_FIXED_RE.finditer(clause)]
         for marker in _ALREADY_FIXED_MARKERS:
+            if marker == _SKIP_NO_LONGER:
+                counts = None
+            else:
+                counts = settled or marker.startswith(_SKIP_AFFIRMATIVE_FIX_PREFIXES)
             at = clause.find(marker)
             while at != -1:
-                if (marker != _SKIP_NO_LONGER
-                        or _skip_no_longer_means_gone(clause, at)):
-                    starts.append(at)
+                if (counts if counts is not None
+                        else _skip_no_longer_means_gone(clause, at)):
+                    starts.append((at, at + len(marker)
+                                   if marker in _SKIP_PLACE_MARKERS else None))
                 at = clause.find(marker, at + 1)
-        if any(not _SKIP_FIX_NEGATION_RE.search(clause[:at]) for at in starts):
+        if any(not _SKIP_FIX_NEGATION_RE.search(clause[:at])
+               and (end is None or not _skip_place_denied_after(clause[end:]))
+               for at, end in starts):
             return True
     return False
 
@@ -600,21 +646,29 @@ _BLOCKED_RULE_SHOWN_CHARS = 100
 
 def _clean_git_run(argv: Sequence[str], *, cwd: Optional[str] = None
                    ) -> "subprocess.CompletedProcess[str]":
-    """The ``run`` seam :func:`_trusted_base_ref` hands the remote lookup:
-    ``git`` without any inherited ``GIT_*`` variable, as the instruction lookup
-    itself runs it, so the remotes listed are the same repository's."""
+    """The ``run`` seam :func:`_trusted_base_ref` hands the remote lookup and the
+    base fetch: ``git`` without any inherited ``GIT_*`` variable, as the
+    instruction lookup itself runs it, so the remotes listed and the ref fetched
+    are the same repository's. A leading ``env NAME=value …`` (the fetch's
+    ``GIT_TERMINAL_PROMPT=0``) is set on top of that environment."""
     argv = list(argv)
-    rc, out = instruction_sources.git_out(cwd, argv[1:],
-                                          env=instruction_sources._git_env())
+    env = instruction_sources._git_env()
+    args = argv[1:]
+    if argv[:1] == ["env"]:
+        while args and "=" in args[0] and args[0] != "git":
+            name, _, value = args.pop(0).partition("=")
+            env[name] = value
+        args = args[1:] if args[:1] == ["git"] else args
+    rc, out = instruction_sources.git_out(cwd, args, env=env)
     return subprocess.CompletedProcess(argv, 1 if rc is None else rc,
                                        stdout=out, stderr="")
 
 
-def _trusted_base_ref(cwd: str, base_branch: str,
-                      base_repo: Optional[str]) -> Optional[str]:
+def _trusted_base_ref(cwd: str, base_branch: str, base_repo: Optional[str],
+                      base_oid: Optional[str] = None) -> Optional[str]:
     """The commit ``refs/remotes/<remote>/<base_branch>`` holds, for the
     configured remote that points at the pull request's base repository
-    `base_repo`, or None.
+    `base_repo`, once that branch is fetched, or None.
 
     The remote is chosen by URL exactly as the run's trusted-base resolver
     chooses it (``merge.PullRequestBase._remote``: the owner/repo `base_repo`
@@ -624,8 +678,13 @@ def _trusted_base_ref(cwd: str, base_branch: str,
     that name. The tracking ref is read with ``show-ref --verify``, which takes
     the name exactly, and its commit is returned: a missing tracking ref then
     reads nothing, where ``rev-parse`` would fall back to a branch or tag
-    named ``refs/remotes/<remote>/<base>``. With no base repository, no
-    matching remote, an unusable name or no such ref, nothing is searched."""
+    named ``refs/remotes/<remote>/<base>``. The ref is current exactly as the
+    trusted-base resolver makes it (``merge.PullRequestBase._base_tip``): just
+    the base branch is fetched into it, and when that fetch fails the cached
+    ref is used only if it is `base_oid`, the pull request's ``baseRefOid``, so
+    a stale ref never names an obsolete rule or calls a current one absent.
+    With no base repository, no matching remote, an unusable name, no such ref
+    or a stale unfetched one, nothing is searched."""
     if (not base_repo or not merge._REF_NAME_RE.fullmatch(base_branch)
             or base_branch.startswith("-") or ".." in base_branch):
         return None
@@ -637,16 +696,18 @@ def _trusted_base_ref(cwd: str, base_branch: str,
         return None
     if not merge._REF_NAME_RE.fullmatch(remote) or remote.startswith("-"):
         return None
-    shown = _clean_git_run(["git", "show-ref", "--verify", "--hash",
-                            f"refs/remotes/{remote}/{base_branch}"], cwd=cwd)
-    sha = (shown.stdout or "").strip() if shown.returncode == 0 else ""
+    try:
+        sha = resolver._base_tip(remote, base_branch, base_oid, cwd)
+    except merge._Unresolved:
+        return None
     return sha if merge._SHA_RE.fullmatch(sha) else None
 
 
 def _blocked_detail(
         cwd: Optional[str], reason: str,
         base_branch: Union[str, Callable[[], Optional[str]], None] = None,
-        base_repo: Union[str, Callable[[], Optional[str]], None] = None) -> str:
+        base_repo: Union[str, Callable[[], Optional[str]], None] = None,
+        base_oid: Union[str, Callable[[], Optional[str]], None] = None) -> str:
     """The text a person sees for a first-dispatch BLOCKED outcome.
 
     A ``BLOCKED: instruction <file>: "<words>"`` reason is checked against the
@@ -654,7 +715,8 @@ def _blocked_detail(
     base branch `base_branch` only (never the user's own files, an untracked
     ``CLAUDE.local.md``, the head or the working tree), read from the remote
     whose URL names the pull request's base repository `base_repo`
-    (:func:`_trusted_base_ref`): found, it names the file and line
+    (:func:`_trusted_base_ref`, fetched first, or trusted unfetched only when
+    it is `base_oid`, the base tip GitHub reports): found, it names the file and line
     (``BLOCKED by CLAUDE.md:12: "…"``); read but not found, it says so. With no
     base branch or base repository given, no remote pointing at that
     repository, a base that does not resolve there, or any other reason, it is
@@ -675,7 +737,9 @@ def _blocked_detail(
         base_repo = base_repo()
     if not base_branch:
         return plain
-    base = _trusted_base_ref(cwd, base_branch, base_repo)
+    if callable(base_oid):
+        base_oid = base_oid()
+    base = _trusted_base_ref(cwd, base_branch, base_repo, base_oid)
     if not base:
         return plain
     # Only the files `claude -p` loads (the fixer, `default_fixer_runner`): a
@@ -2831,6 +2895,7 @@ def apply_fix(
     size_measure: Optional[Callable[[], object]] = None,
     base_branch: Union[str, Callable[[], Optional[str]], None] = None,
     base_repo: Union[str, Callable[[], Optional[str]], None] = None,
+    base_oid: Union[str, Callable[[], Optional[str]], None] = None,
 ) -> FixOutcome:
     """Dispatch one guided fix under the snapshot/rollback + safety-floor
     contracts. The caller maps a ``transient-failed`` outcome to an escalation.
@@ -2896,7 +2961,10 @@ def apply_fix(
     returns it, called only when needed); a ``BLOCKED: instruction …`` reason is
     located in that branch's instruction files (:func:`_blocked_detail`), read
     from the remote that points at ``base_repo``, the pull request's base
-    repository (likewise a string or a callable); without it nothing is read."""
+    repository (likewise a string or a callable); without it nothing is read.
+    ``base_oid`` is the base branch's tip as GitHub reports it (``baseRefOid``,
+    likewise): when the base branch cannot be fetched, the cached tracking ref
+    is read only if it is that commit."""
     protections = tuple(protections)
     allowances = tuple(allowances)
     snap = snapshot_worktree(cwd)
@@ -3098,7 +3166,8 @@ def apply_fix(
                 detail = (f"The fixer called this finding real but did not fix it: "
                           f"{skip_reason}" if admits_real
                           else _blocked_detail(
-                              cwd, blocked_reason, base_branch, base_repo))
+                              cwd, blocked_reason, base_branch, base_repo,
+                              base_oid))
                 return FixOutcome(
                     status="transient-failed",
                     detail=detail,

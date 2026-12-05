@@ -310,16 +310,18 @@ def default_fix_dispatch(
     base_seen: list = []
 
     def _pr_base() -> tuple:
-        """``(baseRefName, base repository)`` of the PR, asked of ``gh`` once and
+        """``(baseRefName, base repository, baseRefOid)`` of the PR, asked of
+        ``gh`` once and
         only when a fixer's BLOCKED reason quotes an instruction; each member is
         None on any failure, so nothing is looked up. The base repository is
         the PR's own URL minus its ``/pull/<n>`` tail (a PR lives on its base
         repository, and the URL carries the host the remote match prefers),
         else ``repo`` (``--repo``)."""
         if not pr:
-            return None, None
+            return None, None, None
         if not base_seen:
-            argv = ["gh", "pr", "view", str(pr), "--json", "baseRefName,url"]
+            argv = ["gh", "pr", "view", str(pr), "--json",
+                    "baseRefName,baseRefOid,url"]
             if repo:
                 argv += ["-R", repo]
             try:
@@ -341,8 +343,10 @@ def default_fix_dispatch(
                 name = ""
             m = merge._PR_URL_RE.match(str(data.get("url") or ""))
             from_url = m.group(1) if m else ""
+            oid = data.get("baseRefOid")
+            oid = oid if isinstance(oid, str) and merge._SHA_RE.fullmatch(oid) else None
             base_seen.append((name or None,
-                              (from_url or repo or None) if data else None))
+                              (from_url or repo or None) if data else None, oid))
         return base_seen[0]
 
     def _pr_base_branch() -> Optional[str]:
@@ -352,6 +356,11 @@ def default_fix_dispatch(
     def _pr_base_repo() -> Optional[str]:
         """The repository the PR's base branch lives on; None when unknown."""
         return _pr_base()[1]
+
+    def _pr_base_oid() -> Optional[str]:
+        """The PR's base branch tip as GitHub reports it (``baseRefOid``); None
+        when unknown."""
+        return _pr_base()[2]
 
     def _dispatch(comment: Comment, result: CommentResult) -> FixOutcome:
         # result.classification (aliased to `c`) is guaranteed to be a valid
@@ -402,6 +411,7 @@ def default_fix_dispatch(
             size_measure=size_measure if result.protections else None,
             base_branch=_pr_base_branch,
             base_repo=_pr_base_repo,
+            base_oid=_pr_base_oid,
         )
 
     return _dispatch
