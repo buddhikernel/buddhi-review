@@ -168,8 +168,8 @@ def test_list_base_files_returns_only_convention_names(tmp_path, monkeypatch):
         "a/b/AGENTS.md", "a/b/CLAUDE.md"])
 
     # The set reads exactly the listed files; the link resolves one hop.
-    files, found = isrc.check_set(str(repo.path), repo.base, _ALL,
-                                  home=_home(tmp_path))
+    files, found, _complete = \
+        isrc.check_set(str(repo.path), repo.base, _ALL, home=_home(tmp_path))
     assert found is True
     assert sorted(_labels(files, "base")) == _INSTRUCTION_FILES
     assert {f.label: f.text for f in files}["a/b/CLAUDE.md"] == "root\n"
@@ -182,11 +182,11 @@ def test_each_tool_loads_its_own_files(tmp_path):
     repo = _repo(home / "ws", {"CLAUDE.md": "CLAUDE RULE\n",
                                "AGENTS.md": "ROOT AGENTS RULE\n",
                                "pkg/AGENTS.md": "PKG AGENTS RULE\n"})
-    files, _found = isrc.check_set(str(repo.path), repo.base, ("claude",),
-                                   home=home)
+    files, _found, _complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
     assert _labels(files, "base") == ["CLAUDE.md", "pkg/AGENTS.md"]
-    files, _found = isrc.check_set(str(repo.path), repo.base, ("codex",),
-                                   home=home)
+    files, _found, _complete = \
+        isrc.check_set(str(repo.path), repo.base, ("codex",), home=home)
     assert _labels(files, "base") == ["AGENTS.md"]
 
 
@@ -206,7 +206,7 @@ def test_check_set_reads_the_base_copy_never_the_pr_copy(tmp_path):
     _write(repo.path, "CLAUDE.md", "RULE C: working tree.\n")
     _write(repo.path, ".claude/rules/new.md", "UNTRACKED RULE\n")
 
-    files, found = isrc.check_set(str(repo.path), repo.base, _ALL, home=home)
+    files, found, _complete = isrc.check_set(str(repo.path), repo.base, _ALL, home=home)
     assert found is True
     assert files == [isrc.SourceFile("CLAUDE.md", "CLAUDE.md",
                                      "RULE A: base.\n", "base")]
@@ -219,9 +219,83 @@ def test_each_file_is_cut_at_the_check_cap(tmp_path, monkeypatch):
     _write(home, ".claude/CLAUDE.md", "USER RULE\n")
     repo = _repo(home / "ws", {"CLAUDE.md": "RULE A: base.\n"})
     monkeypatch.setattr(isrc, "MAX_CHECK_FILE_CHARS", 6)
-    files, _found = isrc.check_set(str(repo.path), repo.base, ("claude",),
-                                   home=home)
+    files, _found, complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
     assert [f.text for f in files] == ["RULE A", "USER R"]
+    assert complete is False             # a cut file is a partial search
+
+
+# ── The lookup's total work and kept text are bounded ────────────────────────
+def _count_blob_reads(monkeypatch):
+    calls = []
+    real = isrc.git_blob
+
+    def counting(cwd, spec, cap, *a, **kw):
+        calls.append((spec, cap))
+        return real(cwd, spec, cap, *a, **kw)
+    monkeypatch.setattr(isrc, "git_blob", counting)
+    return calls
+
+
+def test_the_base_read_stops_at_the_file_limit(tmp_path, monkeypatch):
+    """Many convention files and imports: no more than MAX_CHECK_FILES paths
+    are read, and the set says it is incomplete."""
+    home = _home(tmp_path)
+    entries = {f"p{n}/CLAUDE.md": f"RULE {n}\n" for n in range(6)}
+    entries["CLAUDE.md"] = "ROOT\n" + "".join(f"@i{n}.md\n" for n in range(6))
+    entries.update({f"i{n}.md": f"IMPORT {n}\n" for n in range(6)})
+    repo = _repo(home / "ws", entries)
+    files, found, complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
+    assert found is True and complete is True
+    assert len(_labels(files, "base")) == 13
+
+    monkeypatch.setattr(isrc, "MAX_CHECK_FILES", 3)
+    calls = _count_blob_reads(monkeypatch)
+    files, found, complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
+    assert found is True and complete is False
+    assert _labels(files, "base") == ["CLAUDE.md", "p0/CLAUDE.md",
+                                      "p1/CLAUDE.md"]
+    assert len(calls) == 3               # one blob read per path read
+
+    # Exactly at the limit nothing is left unread, so the set is complete.
+    monkeypatch.setattr(isrc, "MAX_CHECK_FILES", 13)
+    _files, _found, complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
+    assert complete is True
+
+
+def test_the_base_read_stops_at_the_total_text_limit(tmp_path, monkeypatch):
+    """The text kept across the set never passes MAX_CHECK_TOTAL_CHARS: the
+    file that reaches it is cut, every later one is left unread, and no read
+    asks git for more than the room left."""
+    home = _home(tmp_path)
+    repo = _repo(home / "ws", {"a/CLAUDE.md": "AAAAAAAA\n",
+                               "b/CLAUDE.md": "BBBBBBBB\n",
+                               "c/CLAUDE.md": "CCCCCCCC\n"})
+    monkeypatch.setattr(isrc, "MAX_CHECK_TOTAL_CHARS", 12)
+    calls = _count_blob_reads(monkeypatch)
+    files, found, complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
+    assert found is True and complete is False
+    assert [(f.label, f.text) for f in files if f.origin == "base"] == [
+        ("a/CLAUDE.md", "AAAAAAAA\n"), ("b/CLAUDE.md", "BBB")]
+    assert sum(len(f.text) for f in files if f.origin == "base") == 12
+    assert [cap for _spec, cap in calls] == [13, 4]
+
+
+def test_disk_false_reads_only_the_base(tmp_path):
+    home = _home(tmp_path)
+    _write(home, ".claude/CLAUDE.md", "USER RULE\n")
+    repo = _repo(home / "ws", {"CLAUDE.md": "REPO RULE\n"})
+    files, found, complete = isrc.check_set(
+        str(repo.path), repo.base, ("claude",), home=home, disk=False)
+    assert (found, complete) == (True, True)
+    assert _labels(files) == ["CLAUDE.md"]
+    files, found, complete = isrc.check_set(
+        str(repo.path), None, ("claude",), home=home, disk=False)
+    assert (files, found, complete) == ([], False, False)
 
 
 # ── Links: one hop inside the base tree, nothing else ────────────────────────
@@ -285,8 +359,8 @@ def test_imports_follow_four_hops_inside_the_repo_only(tmp_path):
     })
     _write(repo.path, "docs/h2.md", "HOP2 WORKING TREE\n")    # never read
 
-    files, _found = isrc.check_set(str(repo.path), repo.base, ("claude",),
-                                   home=home)
+    files, _found, _complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
     assert _labels(files, "base") == ["CLAUDE.md", "docs/h1.md", "docs/h2.md",
                                       "docs/h3.md", "docs/sub/h4.md"]
     text = _joined(files)
@@ -313,8 +387,8 @@ def test_user_files_and_their_imports_are_read_from_home(tmp_path):
     _write(home, "abs.md", "ABSOLUTE RULE\n")
     repo = _repo(home / "ws", {"CLAUDE.md": "REPO RULE\n@~/.claude/private.md\n"})
 
-    files, _found = isrc.check_set(str(repo.path), repo.base, ("claude",),
-                                   home=home)
+    files, _found, _complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
     assert _labels(files, "disk") == [
         "~/.claude/CLAUDE.md", "~/.claude/team.md", "~/.claude/extra.md",
         "~/.claude/u1.md", "~/.claude/u2.md", "~/.claude/u3.md",
@@ -335,8 +409,8 @@ def test_a_folder_above_the_checkout_is_read_but_never_a_checkout(tmp_path):
     (home / ".claude").mkdir()
     os.symlink(repo.path / "inside.md", home / ".claude" / "CLAUDE.md")
 
-    files, _found = isrc.check_set(str(repo.path), repo.base, ("claude",),
-                                   home=home)
+    files, _found, _complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
     assert "~/ws/CLAUDE.md" in _labels(files, "disk")
     assert "WORKSPACE RULE" in _joined(files)
     assert "CHECKOUT FILE" not in _joined(files)
@@ -349,7 +423,7 @@ def test_no_base_reads_only_disk_files(tmp_path):
     repo = _repo(home / "ws", {"CLAUDE.md": "REPO RULE\n"})
     leak = tmp_path / "leak"
     for ref in (None, "", "no-such-ref", "-p", f"--output={leak}"):
-        files, found = isrc.check_set(str(repo.path), ref, _ALL, home=home)
+        files, found, _complete = isrc.check_set(str(repo.path), ref, _ALL, home=home)
         assert found is False, ref
         assert _labels(files) == ["~/.claude/CLAUDE.md"], ref
         assert "REPO RULE" not in _joined(files)
@@ -406,7 +480,7 @@ def test_git_failure_is_none(tmp_path, monkeypatch):
     missing = str(tmp_path / "nowhere")
     assert isrc.git_out(missing, ["status"]) == (None, "")
     assert isrc.git_blob(missing, "HEAD:CLAUDE.md", 10) == (None, "")
-    assert isrc.check_set(missing, "HEAD", _ALL, home=tmp_path) == ([], False)
+    assert isrc.check_set(missing, "HEAD", _ALL, home=tmp_path) == ([], False, False)
 
     repo = _repo(tmp_path, {"CLAUDE.md": "RULE\n"})
     assert isrc.list_base_files(str(repo.path), "no-such-ref", _ALL) is None
@@ -427,4 +501,47 @@ def test_git_failure_is_none(tmp_path, monkeypatch):
             "CLAUDE.md") is None
         assert isrc.list_base_files(str(repo.path), repo.base, _ALL) is None
         assert isrc.check_set(str(repo.path), repo.base, _ALL,
-                              home=tmp_path) == ([], False)
+                              home=tmp_path) == ([], False, False)
+
+
+# ── git_blob's timeout covers the pipe read; the cap still stops the read ────
+def _fake_git(monkeypatch, script):
+    """Run `script` under Python in place of ``git show``; return the spawned
+    processes so a test can check they were killed and reaped."""
+    real = subprocess.Popen
+    spawned = []
+
+    def fake(cmd, *a, **kw):
+        p = real([sys.executable, "-c", script], *a, **kw)
+        spawned.append(p)
+        return p
+
+    monkeypatch.setattr(isrc.subprocess, "Popen", fake)
+    return spawned
+
+
+def test_git_blob_read_deadline_kills_a_stalled_git(tmp_path, monkeypatch):
+    import time
+    spawned = _fake_git(monkeypatch, (
+        "import sys, time; sys.stdout.write('partial'); sys.stdout.flush();"
+        " time.sleep(30)"))
+    start = time.monotonic()
+    assert isrc.git_blob(str(tmp_path), "HEAD:CLAUDE.md", 1000,
+                         timeout=0.3) == (None, "")
+    assert time.monotonic() - start < 5
+    assert len(spawned) == 1 and spawned[0].poll() is not None
+
+
+def test_git_blob_cap_stops_an_endless_stream_as_success(tmp_path, monkeypatch):
+    spawned = _fake_git(monkeypatch, (
+        "import sys\nwhile True:\n    sys.stdout.write('a' * 4096)"))
+    rc, text = isrc.git_blob(str(tmp_path), "HEAD:CLAUDE.md", 10, timeout=5)
+    assert (rc, text) == (0, "a" * 10)
+    assert spawned[0].poll() is not None
+
+
+def test_git_blob_cap_and_full_read_on_a_real_repo(tmp_path):
+    repo = _repo(tmp_path, {"CLAUDE.md": "RULE ONE\nRULE TWO\n"})
+    spec = f"{repo.base}:CLAUDE.md"
+    assert isrc.git_blob(str(repo.path), spec, 4) == (0, "RULE")
+    assert isrc.git_blob(str(repo.path), spec, 1000) == (0, "RULE ONE\nRULE TWO\n")

@@ -27,6 +27,8 @@ import re
 import stat
 import subprocess
 import sys
+import threading
+import time
 from typing import Callable, NamedTuple, Optional
 
 # The most folders above the main checkout that are read. Past a few levels a
@@ -39,6 +41,14 @@ MAX_CHECK_FILE_CHARS = 1_000_000
 
 # How many `@` import hops are followed: Claude's own documented limit.
 MAX_IMPORT_HOPS = 4
+
+# The most repository files one check reads from the base branch (each read is
+# up to two git calls), and the most characters of their text it keeps in all.
+# A base branch with hundreds of convention files or imports stops here instead
+# of stalling the loop or holding hundreds of megabytes; the check then reports
+# itself incomplete, so a quote it did not find is never called absent.
+MAX_CHECK_FILES = 100
+MAX_CHECK_TOTAL_CHARS = 4_000_000
 
 # A quote with fewer words than this ("never", "ask first") fits too many
 # unrelated lines to count as a located rule.
@@ -68,16 +78,39 @@ def git_blob(cwd, spec, cap, timeout=15, *, env=None):
     """``(returncode, text)`` of ``git show <spec>``, reading at most `cap`
     characters. The rest of a larger object is never buffered: reaching the
     cap stops the read and counts as success (rc 0). Never raises; any failure
-    is ``(None, "")``. `env` as in :func:`git_out`."""
+    is ``(None, "")``. `env` as in :func:`git_out`.
+
+    `timeout` bounds the whole call, the pipe read included: a ``git show``
+    that stalls with stdout open (a partial clone lazily fetching the blob)
+    would otherwise block ``read`` forever. The read runs on a daemon thread
+    joined against the deadline, the same pattern as the release and update
+    checks; on expiry the process is killed and reaped and the call is a
+    failure."""
     p = None
     kw = {} if env is None else {"env": env}
+    deadline = time.monotonic() + timeout
     try:
         p = subprocess.Popen(["git", "show", spec], cwd=cwd,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              stdin=subprocess.DEVNULL,
                              encoding="utf-8", errors="replace", **kw)
-        with p.stdout as out:
-            text = out.read(cap)
+        got: list = []
+        stdout = p.stdout
+
+        def _read():
+            try:
+                with stdout as out:
+                    got.append(out.read(cap))
+            except Exception:
+                pass
+
+        reader = threading.Thread(target=_read, name="buddhi-git-blob-read",
+                                  daemon=True)
+        reader.start()
+        reader.join(max(0.0, deadline - time.monotonic()))
+        if reader.is_alive() or not got:
+            raise subprocess.TimeoutExpired(["git", "show", spec], timeout)
+        text = got[0]
         if len(text) >= cap:
             p.kill()
             try:
@@ -85,7 +118,7 @@ def git_blob(cwd, spec, cap, timeout=15, *, env=None):
             except Exception:
                 pass
             return 0, text
-        return p.wait(timeout=timeout), text
+        return p.wait(timeout=max(0.0, deadline - time.monotonic())), text
     except Exception:
         if p is not None:
             try:
@@ -467,22 +500,34 @@ def _repo_import(importer, ref, top):
 
 
 def _base_files(top, tree, listed, tools):
-    """The base-branch files of the set: each listed file a tool in `tools`
-    loads, then the `@` imports Claude follows from them up to
-    :data:`MAX_IMPORT_HOPS`, all read from the one base `tree`."""
-    reader = base_blob_reader(top, tree, MAX_CHECK_FILE_CHARS + 1,
-                              env=_git_env())
+    """The base-branch files of the set, as ``([SourceFile, …], complete)``:
+    each listed file a tool in `tools` loads, then the `@` imports Claude
+    follows from them up to :data:`MAX_IMPORT_HOPS`, all read from the one base
+    `tree`. At most :data:`MAX_CHECK_FILES` paths are read and at most
+    :data:`MAX_CHECK_TOTAL_CHARS` characters kept; `complete` is False when a
+    path was left unread or a file was cut, by either limit or by
+    :data:`MAX_CHECK_FILE_CHARS`."""
+    env = _git_env()
     follow_imports = "claude" in _known(tools) and LOAD_SETS["claude"]["imports"]
     queue = [(p, 0, follow_imports and loads)
              for p, loads in _repo_choice(listed, tools)]
     out, texts, expanded = [], {}, set()
+    reads, kept, complete = 0, 0, True
     while queue:
         rel, hop, follow = queue.pop(0)
         if rel not in texts:
-            text = reader(rel)
-            texts[rel] = None if text is None else text[:MAX_CHECK_FILE_CHARS]
-            if texts[rel] is not None:
-                out.append(SourceFile(rel, rel, texts[rel], "base"))
+            room = min(MAX_CHECK_FILE_CHARS, MAX_CHECK_TOTAL_CHARS - kept)
+            if reads >= MAX_CHECK_FILES or room <= 0:
+                complete = False             # left unread: the set is partial
+                continue
+            reads += 1
+            text = base_blob_reader(top, tree, room + 1, env=env)(rel)
+            if text is not None and len(text) > room:
+                text, complete = text[:room], False
+            texts[rel] = text
+            if text is not None:
+                kept += len(text)
+                out.append(SourceFile(rel, rel, text, "base"))
         if texts[rel] is None or not follow or rel in expanded \
                 or hop >= MAX_IMPORT_HOPS:
             continue
@@ -491,7 +536,7 @@ def _base_files(top, tree, listed, tools):
             target = _repo_import(rel, ref, top)
             if target is not None:
                 queue.append((target, hop + 1, True))
-    return out
+    return out, complete
 
 
 # ── Disk reads, never inside a checkout of the repository ────────────────────
@@ -828,9 +873,9 @@ def _base_tree(top, base_ref):
     return tree if rc == 0 and tree else None
 
 
-def check_set(cwd, base_ref, tools, *, home=None):
+def check_set(cwd, base_ref, tools, *, home=None, disk=True):
     """The instruction files :data:`LOAD_SETS` names for `tools`, as
-    ``([SourceFile, …], base_found)``.
+    ``([SourceFile, …], base_found, base_complete)``.
 
     Repository files come from the base branch at `base_ref`, never from a
     working tree or the pull request's head: listed by :func:`list_base_files`,
@@ -843,22 +888,26 @@ def check_set(cwd, base_ref, tools, *, home=None):
     ``CLAUDE.local.md``; no other disk read reaches a checkout of the
     repository. `base_found` is False when `base_ref` is None or does not
     resolve: then no repository file is read and the user's files still are.
-    `home` replaces the user's home folder. Git runs without any inherited
-    ``GIT_*`` variable."""
+    `base_complete` is True only when the base was found and every repository
+    file of the set was read in full (:func:`_base_files` bounds the read).
+    `disk=False` reads no disk file at all, for a caller that only wants the
+    base branch's copy. `home` replaces the user's home folder. Git runs
+    without any inherited ``GIT_*`` variable."""
     home = os.path.abspath(os.fspath(home) if home is not None
                            else os.path.expanduser("~"))
     tools = tuple(tools or ())       # iterated more than once below
     top = _git_path(cwd, ["rev-parse", "--show-toplevel"])[1] if cwd else None
-    files, base_found = [], False
+    files, base_found, base_complete = [], False, False
     tree = _base_tree(top, base_ref) if top else None
     if tree:
         listed = list_base_files(top, tree, tools)
         if listed is not None:
             base_found = True
-            files.extend(_base_files(top, tree, listed, tools))
-    if cwd:
+            base, base_complete = _base_files(top, tree, listed, tools)
+            files.extend(base)
+    if cwd and disk:
         files.extend(_disk_files(cwd, top, tools, home))
-    return files, base_found
+    return files, base_found, base_complete
 
 
 def locate_rule(quote, files):

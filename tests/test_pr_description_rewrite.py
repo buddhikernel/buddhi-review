@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 from buddhi_review import actuators
 from buddhi_review.actuators import (
     _commented_line_from_hunk,
@@ -251,6 +253,33 @@ def test_dispatch_substantive_uses_code_fixer_not_rewriter(monkeypatch):
     assert gh.calls == []                       # the rewriter/gh were untouched
     assert calls[0]["label"] == "SUBSTANTIVE"
     assert calls[0]["commented_line"] == 6      # anchored line parsed from the hunk
+
+
+@pytest.mark.parametrize("view_rc, stdout, want", [
+    (0, "release\n", "release"),
+    (1, "release\n", None),          # gh failed: nothing is looked up
+    (0, "", None),
+    (0, "--upload-pack=x", None),      # an option-shaped name is refused
+    (0, "a..b", None),
+])
+def test_dispatch_hands_the_fixer_the_prs_own_base_lazily(monkeypatch, view_rc,
+                                                          stdout, want):
+    # The fixer receives a getter for the PR's base branch; gh is asked only when
+    # the getter is called, and only once however often it is called.
+    gh = _FakeGh(view_rc=view_rc, view_stdout=stdout)
+    calls = []
+    monkeypatch.setattr(actuators, "apply_fix",
+                        lambda *a, **k: calls.append(k) or FixOutcome(status="applied"))
+    disp = default_fix_dispatch(cwd="/x", pr="7", repo="o/r", gh_run=gh,
+                                rewrite_runner=lambda p: "new")
+    disp(Comment(id="c1", text="bug", path="a.py"), _result("fix", label="SUBSTANTIVE"))
+    assert gh.calls == []
+    getter = calls[0]["base_branch"]
+    assert getter() == want and getter() == want
+    assert len(gh.calls) == 1
+    argv = gh.calls[0][0]
+    assert argv[:3] == ["gh", "pr", "view"] and "baseRefName" in argv
+    assert argv[-2:] == ["-R", "o/r"]
 
 
 # ---------------------------------------------------------------------------

@@ -27,7 +27,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from buddhi_review import plan_profile, pr_size, protections
+from buddhi_review import merge, plan_profile, pr_size, protections
 from buddhi_review.adapter import ReviewAdapter
 from buddhi_review.classify import REWRITE_LABELS
 from buddhi_review.fix_apply import FixOutcome, apply_fix, skip_kind
@@ -307,6 +307,29 @@ def default_fix_dispatch(
     if size_measure is None and pr:
         def size_measure() -> object:
             return pr_size.measure_pr_size(cwd, pr=pr, repo=repo)
+    base_seen: list = []
+
+    def _pr_base_branch() -> Optional[str]:
+        """The PR's own base branch (``baseRefName``), asked of ``gh`` once and
+        only when a fixer's BLOCKED reason quotes an instruction; None on any
+        failure, so nothing is looked up."""
+        if not pr:
+            return None
+        if not base_seen:
+            argv = ["gh", "pr", "view", str(pr), "--json", "baseRefName",
+                    "-q", ".baseRefName"]
+            if repo:
+                argv += ["-R", repo]
+            try:
+                proc = gh_run(argv, cwd=cwd)
+            except (subprocess.SubprocessError, OSError):
+                proc = None
+            name = ((getattr(proc, "stdout", "") or "").strip()
+                    if proc is not None and getattr(proc, "returncode", 1) == 0 else "")
+            base_seen.append(name if merge._REF_NAME_RE.fullmatch(name)
+                             and not name.startswith("-") and ".." not in name
+                             else None)
+        return base_seen[0]
     def _dispatch(comment: Comment, result: CommentResult) -> FixOutcome:
         # result.classification (aliased to `c`) is guaranteed to be a valid
         # Classification object when disposition is "fix", and its attributes
@@ -354,6 +377,7 @@ def default_fix_dispatch(
             protections=result.protections,
             allowances=result.allowances,
             size_measure=size_measure if result.protections else None,
+            base_branch=_pr_base_branch,
         )
 
     return _dispatch

@@ -54,7 +54,7 @@ import stat
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Callable, Dict, FrozenSet, Optional, Sequence, TextIO, Tuple
+from typing import Callable, Dict, FrozenSet, Optional, Sequence, TextIO, Tuple, Union
 
 from buddhi_review import (claude_settings_guard, instruction_sources, lang_syntax,
                           model_call, unicode_repair, worktree_target)
@@ -525,19 +525,47 @@ _SKIP_CLAUSE_SPLIT_RE = re.compile(
 # A negation before an already-fixed marker in the same clause ("was not fixed in
 # the prior commit") denies the fix instead of reporting it.
 _SKIP_FIX_NEGATION_RE = re.compile(r"\b(?:no|not|never|without)\b|n't\b")
+# "no longer" reports a fix only when it says the finding or the referenced code
+# is gone ("the referenced code no longer exists", "the bug no longer
+# reproduces", "this is no longer an issue"). Said of the declined fix ("the
+# proposed fix is no longer safe") it explains the refusal and leaves the
+# judgment standing. `skip_kind` keeps reading every marker as before.
+_SKIP_NO_LONGER = "no longer"
+_SKIP_GONE_PREDICATE_RE = re.compile(
+    r"\s*(?:exists?|present|there|reachable|called|used|defined|relevant"
+    r"|appl(?:y|ies|icable)|happens?|occurs?|reproduces?|reproducible"
+    rf"|in\s+the\s+(?:code|file|diff|branch)|an?\s+{_SKIP_FINDING_NOUN})\b")
+_SKIP_GONE_SUBJECT_RE = re.compile(
+    rf"\b(?:{_SKIP_FINDING_NOUN}|code|function|method|helper|line|path|file|branch"
+    r"|variable|class|block|call|referenced|cited)\b")
+_SKIP_FIX_SUBJECT_RE = re.compile(
+    r"\b(?:fix(?:es)?|suggestions?|suggested|proposed|changes?|patch|edits?|approach)\b")
+
+
+def _skip_no_longer_means_gone(clause: str, at: int) -> bool:
+    """True when the "no longer" at `at` in `clause` describes the finding or
+    the referenced code as gone, not the declined fix."""
+    if _SKIP_GONE_PREDICATE_RE.match(clause, at + len(_SKIP_NO_LONGER)):
+        return not _SKIP_FIX_SUBJECT_RE.search(clause[:at])
+    before = clause[:at]
+    return bool(_SKIP_GONE_SUBJECT_RE.search(before)
+                and not _SKIP_FIX_SUBJECT_RE.search(before))
 
 
 def _skip_says_already_fixed(low: str) -> bool:
     """True when some clause of the lower-cased SKIP reason says, without a
     negation before it, that the finding was already fixed (the markers
-    `skip_kind` reads)."""
+    `skip_kind` reads; "no longer" only when it says the finding or the code is
+    gone)."""
     for clause in _SKIP_CLAUSE_SPLIT_RE.split(low):
         starts = [m.start() for m in _SKIP_REAL_ALREADY_FIXED_RE.finditer(clause)]
         starts += [m.start() for m in _ALREADY_FIXED_RE.finditer(clause)]
         for marker in _ALREADY_FIXED_MARKERS:
             at = clause.find(marker)
             while at != -1:
-                starts.append(at)
+                if (marker != _SKIP_NO_LONGER
+                        or _skip_no_longer_means_gone(clause, at)):
+                    starts.append(at)
                 at = clause.find(marker, at + 1)
         if any(not _SKIP_FIX_NEGATION_RE.search(clause[:at]) for at in starts):
             return True
@@ -565,25 +593,34 @@ def _skip_admits_real(reason: str) -> bool:
 _BLOCKED_RULE_SHOWN_CHARS = 100
 
 
-def _blocked_detail(cwd: Optional[str], reason: str) -> str:
+def _blocked_detail(cwd: Optional[str], reason: str,
+                    base_branch: Optional[str] = None) -> str:
     """The text a person sees for a first-dispatch BLOCKED outcome.
 
     A ``BLOCKED: instruction <file>: "<words>"`` reason is checked against the
-    instruction files on the base branch (and the user's own): found, it names
-    the file and line (``BLOCKED by CLAUDE.md:12: "…"``); read but not found, it
-    says so. With no base branch to read, or any other reason, it is today's
-    ``BLOCKED: <reason>``. The fixer's file name never narrows the search."""
+    instruction files the Claude fixer loads, in the copy on the pull request's
+    base branch `base_branch` only (never the user's own files, an untracked
+    ``CLAUDE.local.md``, the head or the working tree): found, it names the
+    file and line (``BLOCKED by CLAUDE.md:12: "…"``); read but not found, it
+    says so. With no base branch given, one that does not resolve, or any other
+    reason, it is today's ``BLOCKED: <reason>``, and so is a quote not found in
+    a search that stopped at the lookup's limits (``check_set``'s
+    ``base_complete``), since a partial search cannot say the rule is absent.
+    The fixer's file name never narrows the search."""
     plain = f"BLOCKED: {reason}"
     m = re.fullmatch(r'instruction\s+.+?:\s*"(.+)"', reason or "", re.IGNORECASE)
-    if not m or not m[1].strip() or not cwd:
+    if not m or not m[1].strip() or not cwd or not base_branch:
         return plain
-    base = worktree_target.resolve_baseref(cwd, worktree_target.detect_base(cwd))
+    base = worktree_target.resolve_baseref(cwd, base_branch)
     if not base:
         return plain
-    files, base_found = instruction_sources.check_set(
-        cwd, base, tuple(instruction_sources.LOAD_SETS))
+    # Only the files `claude -p` loads (the fixer, `default_fixer_runner`): a
+    # rule only another tool reads is one the fixer never saw.
+    files, base_found, complete = instruction_sources.check_set(
+        cwd, base, ("claude",), disk=False)
     if not base_found:
         return plain
+    files = [f for f in files if f.origin == "base"]
     words = m[1].strip()
     rule = (words if len(words) <= _BLOCKED_RULE_SHOWN_CHARS
             else words[:_BLOCKED_RULE_SHOWN_CHARS - 1] + "…")
@@ -591,6 +628,8 @@ def _blocked_detail(cwd: Optional[str], reason: str) -> str:
     if located:
         label, line = located
         return f'BLOCKED by {label}:{line}: "{rule}"'
+    if not complete:
+        return plain
     return f'BLOCKED by a reported instruction: "{rule}" (not found in the files checked)'
 
 
@@ -2726,6 +2765,7 @@ def apply_fix(
     protections: Sequence[str] = (),
     allowances: Sequence[str] = (),
     size_measure: Optional[Callable[[], object]] = None,
+    base_branch: Union[str, Callable[[], Optional[str]], None] = None,
 ) -> FixOutcome:
     """Dispatch one guided fix under the snapshot/rollback + safety-floor
     contracts. The caller maps a ``transient-failed`` outcome to an escalation.
@@ -2785,7 +2825,11 @@ def apply_fix(
     listed protection rolls the attempt back and returns ``protection-conflict``
     for the owner hold, never a guided retry. With protections, every nonempty
     review-fix diff is verified whatever the mode or label, and each verification
-    receives one fresh whole-PR measurement from ``size_measure``."""
+    receives one fresh whole-PR measurement from ``size_measure``.
+
+    ``base_branch`` is the pull request's base branch name (or a callable that
+    returns it, called only when needed); a ``BLOCKED: instruction …`` reason is
+    located in that branch's instruction files (:func:`_blocked_detail`)."""
     protections = tuple(protections)
     allowances = tuple(allowances)
     snap = snapshot_worktree(cwd)
@@ -2986,7 +3030,9 @@ def apply_fix(
                 # evaluated, so there is no rejection to fall back to.
                 detail = (f"The fixer called this finding real but did not fix it: "
                           f"{skip_reason}" if admits_real
-                          else _blocked_detail(cwd, blocked_reason))
+                          else _blocked_detail(
+                              cwd, blocked_reason,
+                              base_branch() if callable(base_branch) else base_branch))
                 return FixOutcome(
                     status="transient-failed",
                     detail=detail,

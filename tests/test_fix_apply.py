@@ -2864,6 +2864,13 @@ def test_is_refusal_skip_markers_and_word_boundary():
     ("the bug was real and is already fixed in abc123", False),
     ("this was a real bug but it has already been fixed", False),
     ("the bug was real but the referenced code no longer exists", False),
+    # "no longer" said of the declined fix leaves the judgment standing; said of
+    # the finding or the code it still reports the finding gone.
+    ("the bug is real, but the proposed fix is no longer safe", True),
+    ("the bug is real, but the suggested fix no longer applies", True),
+    ("the bug is real but this is no longer an issue", False),
+    ("the defect is real; it no longer reproduces", False),
+    ("the bug is real but the function no longer does that", False),
     ("valid concern, addressed in a prior commit", False),
     ("the concern would be valid if the input were untrusted, but it is validated upstream", False),
     ("if the input were untrusted, this would be a real issue", False),
@@ -2897,6 +2904,7 @@ def _instruction_repo(tmp_path, monkeypatch, base_text, branch="main", extra=Non
     git("config", "user.name", "t")
     (root / "CLAUDE.md").write_text(base_text)
     for name, text in (extra or {}).items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
     (root / "tracked.py").write_text("original\n")
     git("add", "-A")
@@ -2908,34 +2916,121 @@ def _instruction_repo(tmp_path, monkeypatch, base_text, branch="main", extra=Non
     return root
 
 
+def _blocked_detail_for(root, words, base_branch="main"):
+    def fixer(prompt, *, model, effort, timeout, cwd):
+        # The file the fixer names does not narrow the search.
+        return 0, f'BLOCKED: instruction AGENTS.md: "{words}"'
+    out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0,
+                    base_branch=base_branch)
+    assert out.status == "transient-failed"
+    return out.detail
+
+
+def _not_found(words):
+    return (f'BLOCKED by a reported instruction: "{words}" '
+            "(not found in the files checked)")
+
+
 def test_blocked_instruction_names_the_base_rule(tmp_path, monkeypatch):
     base_rule = "Ask the maintainer before editing a required test."
     long_rule = ("Ask the maintainer before editing a required test that covers public "
                  "interfaces shared across several independently released packages.")
-    other_rule = "Never rename a public function without a deprecation period."
     root = _instruction_repo(tmp_path, monkeypatch,
-                             f"# Instructions\n\n{base_rule}\n{long_rule}\n",
-                             extra={"AGENTS.md": f"{other_rule}\n"})
+                             f"# Instructions\n\n{base_rule}\n{long_rule}\n")
 
     def detail_for(words):
-        def fixer(prompt, *, model, effort, timeout, cwd):
-            # The file the fixer names does not narrow the search.
-            return 0, f'BLOCKED: instruction AGENTS.md: "{words}"'
-        out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0)
-        assert out.status == "transient-failed"
-        return out.detail
+        return _blocked_detail_for(root, words)
 
     assert detail_for(base_rule) == f'BLOCKED by CLAUDE.md:3: "{base_rule}"'
     assert len(long_rule) > 100
     assert detail_for(long_rule) == f'BLOCKED by CLAUDE.md:4: "{long_rule[:99]}…"'
-    # Every tool's instruction files are searched, not only the ones Claude loads
-    # (Claude skips an AGENTS.md beside a CLAUDE.md; other tools read it).
-    assert detail_for(other_rule) == f'BLOCKED by AGENTS.md:1: "{other_rule}"'
+    # The base branch can also be handed over lazily, as the dispatcher does.
+    assert (_blocked_detail_for(root, base_rule, base_branch=lambda: "main")
+            == f'BLOCKED by CLAUDE.md:3: "{base_rule}"')
     # The pull request's and the working tree's rules are never the base's.
     for words in ("Never edit the test used by this pull request.",
                   "Only the author can update the other test here."):
-        assert detail_for(words) == (f'BLOCKED by a reported instruction: "{words}" '
-                                     "(not found in the files checked)")
+        assert detail_for(words) == _not_found(words)
+
+
+def test_blocked_instruction_searches_only_what_claude_loads(tmp_path, monkeypatch):
+    # The fixer is `claude -p`: a rule only another tool reads (GEMINI.md,
+    # Copilot's instructions, an AGENTS.md Claude skips beside a CLAUDE.md) is
+    # one it never saw, so it is never named as the rule that stopped it.
+    agents_rule = "Never rename a public function without a deprecation period."
+    gemini_rule = "Always keep the changelog sorted by release date."
+    copilot_rule = "Prefer small focused commits for every review fix."
+    root = _instruction_repo(
+        tmp_path, monkeypatch, "Ask the maintainer first, always.\n",
+        extra={"AGENTS.md": f"{agents_rule}\n", "GEMINI.md": f"{gemini_rule}\n",
+               ".github/copilot-instructions.md": f"{copilot_rule}\n"})
+    for words in (agents_rule, gemini_rule, copilot_rule):
+        assert _blocked_detail_for(root, words) == _not_found(words)
+
+
+def test_blocked_instruction_ignores_user_and_local_files(tmp_path, monkeypatch):
+    # A quote found only in the user's own CLAUDE.md or an untracked
+    # CLAUDE.local.md gets no located-file attribution: only the base's copy counts.
+    user_rule = "Ask before touching any file under the vendor folder."
+    local_rule = "Never change the release workflow without asking first."
+    root = _instruction_repo(tmp_path, monkeypatch, "Ask the maintainer first, always.\n")
+    (tmp_path / "home" / ".claude").mkdir()
+    (tmp_path / "home" / ".claude" / "CLAUDE.md").write_text(f"{user_rule}\n")
+    (root / "CLAUDE.local.md").write_text(f"{local_rule}\n")
+    for words in (user_rule, local_rule):
+        assert _blocked_detail_for(root, words) == _not_found(words)
+
+
+def test_blocked_instruction_reads_the_pull_requests_own_base(tmp_path, monkeypatch):
+    # The PR targets `release`, not the default branch `main`: its rule is the one
+    # located, and a different rule only on `main` is never blamed.
+    main_rule = "Ask the maintainer first, always."
+    release_rule = "Never touch the release notes without the release manager."
+    root = _instruction_repo(tmp_path, monkeypatch, f"{main_rule}\n")
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    worktree_text = (root / "CLAUDE.md").read_text()
+    git("checkout", "-q", "--", "CLAUDE.md")
+    git("checkout", "-q", "-b", "release", "main")
+    (root / "CLAUDE.md").write_text(f"# Release\n{release_rule}\n")
+    git("commit", "-qam", "release rules")
+    git("checkout", "-q", "feature")
+    (root / "CLAUDE.md").write_text(worktree_text)
+    assert fix_apply.worktree_target.detect_base(str(root)) == "main"
+    assert (_blocked_detail_for(root, release_rule, base_branch="release")
+            == f'BLOCKED by CLAUDE.md:2: "{release_rule}"')
+    assert (_blocked_detail_for(root, main_rule, base_branch="release")
+            == _not_found(main_rule))
+
+
+def test_blocked_instruction_after_a_partial_search_never_says_not_found(
+        tmp_path, monkeypatch):
+    # The lookup stopped at its file limit: a rule it read is still named, but
+    # a quote it did not find keeps the plain reason, since the unread files
+    # might hold it.
+    read_rule = "Ask the maintainer first, always."
+    unread_rule = "Never rename a public function without a deprecation period."
+    root = _instruction_repo(tmp_path, monkeypatch, f"{read_rule}\n",
+                             extra={"pkg/CLAUDE.md": f"{unread_rule}\n"})
+    monkeypatch.setattr(fix_apply.instruction_sources, "MAX_CHECK_FILES", 1)
+    assert (_blocked_detail_for(root, read_rule)
+            == f'BLOCKED by CLAUDE.md:1: "{read_rule}"')
+    assert (_blocked_detail_for(root, unread_rule)
+            == f'BLOCKED: instruction AGENTS.md: "{unread_rule}"')
+    monkeypatch.setattr(fix_apply.instruction_sources, "MAX_CHECK_FILES", 100)
+    assert (_blocked_detail_for(root, unread_rule)
+            == f'BLOCKED by pkg/CLAUDE.md:1: "{unread_rule}"')
+
+
+@pytest.mark.parametrize("base_branch", [None, "", "no-such-branch", lambda: None])
+def test_blocked_instruction_without_the_prs_base_keeps_the_plain_reason(
+        tmp_path, monkeypatch, base_branch):
+    # A `main` exists, but without the PR's own base branch nothing is looked up.
+    root = _instruction_repo(tmp_path, monkeypatch, "Ask the maintainer first, always.\n")
+    words = "Ask the maintainer first, always."
+    assert (_blocked_detail_for(root, words, base_branch=base_branch)
+            == f'BLOCKED: instruction AGENTS.md: "{words}"')
 
 
 def test_blocked_instruction_without_a_base_keeps_the_plain_reason(tmp_path, monkeypatch):
@@ -2947,7 +3042,8 @@ def test_blocked_instruction_without_a_base_keeps_the_plain_reason(tmp_path, mon
 
     def fixer(prompt, *, model, effort, timeout, cwd):
         return 0, f"BLOCKED: {reason}"
-    out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0)
+    out = apply_fix("claim", cwd=str(root), runner=fixer, retries=0,
+                    base_branch="main")
     assert out.status == "transient-failed"
     assert out.detail == f"BLOCKED: {reason}"
 
