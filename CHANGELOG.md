@@ -21,6 +21,24 @@ title: Changelog
 
 * **install:** the manual skill install copies files rather than linking them, so upgrading the package does not refresh `~/.claude/skills/`. README + GETTING_STARTED now tell you to re-run the `cp -R` block after every `pip install -U buddhi-review` — required to pick up this release's new skill text.
 
+## [0.10.0](https://github.com/buddhikernel/buddhi-review/compare/v0.9.3...v0.10.0) (2026-12-05)
+
+
+### Features
+
+* **classify:** a real-flaw fix defaults to Opus at medium effort, and the classifier is told when an earlier fix for the same finding failed ([#123](https://github.com/buddhikernel/buddhi-review/issues/123)) ([8fd3e15](https://github.com/buddhikernel/buddhi-review/commit/8fd3e15ac4645e9b14494a0daaabb95e1c1509ba))
+* **fix-apply:** a fixer's refusal names the rule that stopped it, and a skip that calls a finding real stays open ([#132](https://github.com/buddhikernel/buddhi-review/issues/132)) ([d2946be](https://github.com/buddhikernel/buddhi-review/commit/d2946be347756870f72dbfe41814400264a1eaa9))
+* **protections:** the free review loop keeps a pull request's listed protections ([#126](https://github.com/buddhikernel/buddhi-review/issues/126)) ([b04d8b1](https://github.com/buddhikernel/buddhi-review/commit/b04d8b1448a7ecc1619165a4c440e399aa7a62e0))
+* **trial:** trials, setup --buy, --activate and --recover go through the Buddhi Review service, after the licence agreement ([#124](https://github.com/buddhikernel/buddhi-review/issues/124)) ([41b42de](https://github.com/buddhikernel/buddhi-review/commit/41b42dec9b6c5e7f64359d206ab43e7e59fd7675))
+
+
+### Bug Fixes
+
+* **ci:** ship the Sonnet Claude reviewer in the setup-file template (managed-version 6) ([#131](https://github.com/buddhikernel/buddhi-review/issues/131)) ([a8f45f2](https://github.com/buddhikernel/buddhi-review/commit/a8f45f26f3e5a6f566dd9e44bbe9e0316a3d0a67))
+* **config:** PRO-57.a — one config file at ~/.config/buddhi/config.yaml, with the legacy file migrated into it ([#117](https://github.com/buddhikernel/buddhi-review/issues/117)) ([962c228](https://github.com/buddhikernel/buddhi-review/commit/962c228b9374d84376807be8c16290d4735f1f52))
+* **escalation:** raise the default business-question answer window from 12 h to 24 h ([#127](https://github.com/buddhikernel/buddhi-review/issues/127)) ([963e519](https://github.com/buddhikernel/buddhi-review/commit/963e51952f62158a651631e9a8f9ed554b39be01))
+* **trial:** PRO-49.b — offer the Pro trial only once the paid release is published ([#121](https://github.com/buddhikernel/buddhi-review/issues/121)) ([821c126](https://github.com/buddhikernel/buddhi-review/commit/821c126ea69bbf47a0a1b953576e7c282eff72f6))
+
 ## [0.9.3](https://github.com/buddhikernel/buddhi-review/compare/v0.9.2...v0.9.3) (2026-10-05)
 
 
