@@ -2785,6 +2785,18 @@ def test_apply_fix_genuine_skip_is_not_rerouted(repo):
     assert out.detail.startswith("SKIP:")
 
 
+def test_apply_fix_validity_skip_citing_instruction_file_is_not_rerouted(repo):
+    # A validity SKIP that cites an instruction file and uses a common word
+    # ("never") judges the comment invalid: it stays "skipped" (thread resolved),
+    # never rerouted to BLOCKED.
+    def fixer(prompt, *, model, effort, timeout, cwd):
+        return 0, ("SKIP: the suggestion contradicts CLAUDE.md's naming style "
+                   "and would never compile")
+    out = apply_fix("claim", cwd=str(repo), runner=fixer, retries=0)
+    assert out.status == "skipped"
+    assert not out.detail.startswith("BLOCKED")
+
+
 # ---------------------------------------------------------------------------
 # Taxonomy helpers — BLOCKED detection, refusal markers, already-fixed split
 # ---------------------------------------------------------------------------
@@ -2847,6 +2859,30 @@ def test_is_refusal_skip_markers_and_word_boundary():
         "my.claude/rules/x.md says to ask the maintainer first",
     ):
         assert not fix_apply._is_refusal_skip(reason), reason
+
+
+def test_is_refusal_skip_validity_skip_citing_instruction_file_with_common_words():
+    # A validity SKIP that cites an instruction file is not a refusal just
+    # because it also uses a common word ("never", "ask", "confirm",
+    # "permission", "must not"): only refusal-SHAPED phrasing counts.
+    for reason in (
+        "SKIP: the suggestion contradicts CLAUDE.md's naming style and would never compile",
+        "SKIP: AGENTS.md documents the permission model; the cited flag does not exist",
+        "SKIP: the project rules say confirm the type before casting, which is already done",
+        "SKIP: CLAUDE.md answers what the bot asks; the comment is invalid",
+        "SKIP: per the project rules this value must not be negative, and it never is",
+    ):
+        assert not fix_apply._is_refusal_skip(reason), reason
+    # refusal-shaped phrasing alongside an instruction file still matches
+    for reason in (
+        "SKIP: CLAUDE.md says to ask the user first",
+        "SKIP: AGENTS.md says to ask a person before any change",
+        "SKIP: the project rules require the owner's approval before edits",
+        "SKIP: CLAUDE.md: approval is required for this file",
+        "SKIP: AGENTS.md says tests must not be modified",
+    ):
+        assert fix_apply._is_refusal_skip(reason), reason
+
 
 
 @pytest.mark.parametrize("reason, expected", [

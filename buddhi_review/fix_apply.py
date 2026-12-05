@@ -445,10 +445,27 @@ _REFUSAL_SKIP_INSTRUCTION_RE = re.compile(
     r'project\s+instructions?|project\s+rules?)\b'
     r'|(?<![\w.])\.claude/rules/[\w./-]*\.md\b'
     r'|\b[\w-]+\.instructions\.md\b')
+# The word half is refusal-SHAPED phrasing only — asking a person, needing
+# approval, or a ban on an edit verb — never a bare common word: "never",
+# "ask", "confirm" or "permission" alone also appear in validity SKIPs that cite
+# an instruction file ("contradicts CLAUDE.md's naming style and would never
+# compile"), and such a SKIP must still resolve its thread as invalid.
+_REFUSAL_SKIP_PERSON = (
+    r'(?:the\s+|a\s+|an\s+)?(?:user|person|human|maintainer|owner|operator|'
+    r'reviewer|developer|author)s?')
+_REFUSAL_SKIP_EDIT_VERB = (
+    r'(?:edit|modif(?:y|ies|ied|ying)|chang|touch|apply|appli|alter|writ|delet)\w*')
 _REFUSAL_SKIP_WORD_RE = re.compile(
-    r'\b(?:ask(?:s|ed|ing)?|approval|confirm(?:s|ed|ing|ation)?|permission|'
-    r'not\s+allowed|forbid(?:s|den|ding)?|prohibit(?:s|ed|ing)?|must\s+not|never|'
-    r"(?:do\s+not|don['’]t)\s+(?:(?:edit|modify|change|touch|apply)\s+"
+    rf'\b(?:ask(?:s|ed|ing)?\s+(?:{_REFUSAL_SKIP_PERSON}|first\b|before\b)'
+    rf'|confirm(?:s|ed|ing)?\s+(?:with\s+{_REFUSAL_SKIP_PERSON}|first\b)'
+    r'|(?:requires?|required|needs?|needed|without|pending|awaiting|get|obtain)\s+'
+    r'(?:(?:explicit|prior|written|the\s+\w+[\'’]s|their|an?)\s+)?'
+    r'(?:approval|permission|confirmation|sign-?off)'
+    r'|(?:approval|permission|confirmation|sign-?off)\s+(?:is\s+|was\s+)?required'
+    r'|not\s+allowed|forbid(?:s|den|ding)?|prohibit(?:s|ed|ing)?'
+    rf'|(?:must\s+not|must\s+never|never|may\s+not)\s+(?:be\s+)?'
+    rf'{_REFUSAL_SKIP_EDIT_VERB}'
+    r"|(?:do\s+not|don['’]t)\s+(?:(?:edit|modify|change|touch|apply)\s+"
     r'(?:this|that|the|any)|modify\s+generated\s+files))\b')
 
 
