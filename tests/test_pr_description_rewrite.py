@@ -255,31 +255,46 @@ def test_dispatch_substantive_uses_code_fixer_not_rewriter(monkeypatch):
     assert calls[0]["commented_line"] == 6      # anchored line parsed from the hunk
 
 
-@pytest.mark.parametrize("view_rc, stdout, want", [
-    (0, "release\n", "release"),
-    (1, "release\n", None),          # gh failed: nothing is looked up
-    (0, "", None),
-    (0, "--upload-pack=x", None),      # an option-shaped name is refused
-    (0, "a..b", None),
+_PR_URL = "https://github.com/o/r/pull/7"
+
+
+@pytest.mark.parametrize("repo, view_rc, stdout, want", [
+    # The base repository is the PR's own URL minus /pull/<n>, host included…
+    ("o/r", 0, f'{{"baseRefName": "release", "url": "{_PR_URL}"}}',
+     ("release", "https://github.com/o/r")),
+    (None, 0, f'{{"baseRefName": "release", "url": "{_PR_URL}"}}',
+     ("release", "https://github.com/o/r")),
+    # …else --repo, and with neither it is unknown.
+    ("o/r", 0, '{"baseRefName": "release", "url": ""}', ("release", "o/r")),
+    (None, 0, '{"baseRefName": "release", "url": ""}', ("release", None)),
+    ("o/r", 1, f'{{"baseRefName": "release", "url": "{_PR_URL}"}}', (None, None)),  # gh failed
+    ("o/r", 0, "", (None, None)),
+    ("o/r", 0, "not json", (None, None)),
+    ("o/r", 0, '{"baseRefName": "--upload-pack=x"}', (None, "o/r")),  # option-shaped
+    ("o/r", 0, '{"baseRefName": "a..b"}', (None, "o/r")),
 ])
-def test_dispatch_hands_the_fixer_the_prs_own_base_lazily(monkeypatch, view_rc,
+def test_dispatch_hands_the_fixer_the_prs_own_base_lazily(monkeypatch, repo, view_rc,
                                                           stdout, want):
-    # The fixer receives a getter for the PR's base branch; gh is asked only when
-    # the getter is called, and only once however often it is called.
+    # The fixer receives getters for the PR's base branch and base repository; gh
+    # is asked only when a getter is called, and only once however often either
+    # is called.
     gh = _FakeGh(view_rc=view_rc, view_stdout=stdout)
     calls = []
     monkeypatch.setattr(actuators, "apply_fix",
                         lambda *a, **k: calls.append(k) or FixOutcome(status="applied"))
-    disp = default_fix_dispatch(cwd="/x", pr="7", repo="o/r", gh_run=gh,
+    disp = default_fix_dispatch(cwd="/x", pr="7", repo=repo, gh_run=gh,
                                 rewrite_runner=lambda p: "new")
     disp(Comment(id="c1", text="bug", path="a.py"), _result("fix", label="SUBSTANTIVE"))
     assert gh.calls == []
-    getter = calls[0]["base_branch"]
-    assert getter() == want and getter() == want
+    branch, base_repo = calls[0]["base_branch"], calls[0]["base_repo"]
+    assert (branch(), base_repo()) == want and (base_repo(), branch()) == want[::-1]
     assert len(gh.calls) == 1
     argv = gh.calls[0][0]
-    assert argv[:3] == ["gh", "pr", "view"] and "baseRefName" in argv
-    assert argv[-2:] == ["-R", "o/r"]
+    assert argv[:3] == ["gh", "pr", "view"] and "baseRefName,url" in argv
+    if repo:
+        assert argv[-2:] == ["-R", repo]
+    else:
+        assert "-R" not in argv
 
 
 # ---------------------------------------------------------------------------

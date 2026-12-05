@@ -309,27 +309,50 @@ def default_fix_dispatch(
             return pr_size.measure_pr_size(cwd, pr=pr, repo=repo)
     base_seen: list = []
 
-    def _pr_base_branch() -> Optional[str]:
-        """The PR's own base branch (``baseRefName``), asked of ``gh`` once and
-        only when a fixer's BLOCKED reason quotes an instruction; None on any
-        failure, so nothing is looked up."""
+    def _pr_base() -> tuple:
+        """``(baseRefName, base repository)`` of the PR, asked of ``gh`` once and
+        only when a fixer's BLOCKED reason quotes an instruction; each member is
+        None on any failure, so nothing is looked up. The base repository is
+        the PR's own URL minus its ``/pull/<n>`` tail (a PR lives on its base
+        repository, and the URL carries the host the remote match prefers),
+        else ``repo`` (``--repo``)."""
         if not pr:
-            return None
+            return None, None
         if not base_seen:
-            argv = ["gh", "pr", "view", str(pr), "--json", "baseRefName",
-                    "-q", ".baseRefName"]
+            argv = ["gh", "pr", "view", str(pr), "--json", "baseRefName,url"]
             if repo:
                 argv += ["-R", repo]
             try:
                 proc = gh_run(argv, cwd=cwd)
             except (subprocess.SubprocessError, OSError):
                 proc = None
-            name = ((getattr(proc, "stdout", "") or "").strip()
-                    if proc is not None and getattr(proc, "returncode", 1) == 0 else "")
-            base_seen.append(name if merge._REF_NAME_RE.fullmatch(name)
-                             and not name.startswith("-") and ".." not in name
-                             else None)
+            data = None
+            if proc is not None and getattr(proc, "returncode", 1) == 0:
+                try:
+                    data = json.loads(getattr(proc, "stdout", "") or "")
+                except ValueError:
+                    data = None
+            if not isinstance(data, dict):
+                data = {}
+            name = data.get("baseRefName")
+            name = name.strip() if isinstance(name, str) else ""
+            if (not merge._REF_NAME_RE.fullmatch(name) or name.startswith("-")
+                    or ".." in name):
+                name = ""
+            m = merge._PR_URL_RE.match(str(data.get("url") or ""))
+            from_url = m.group(1) if m else ""
+            base_seen.append((name or None,
+                              (from_url or repo or None) if data else None))
         return base_seen[0]
+
+    def _pr_base_branch() -> Optional[str]:
+        """The PR's own base branch (``baseRefName``); None when unknown."""
+        return _pr_base()[0]
+
+    def _pr_base_repo() -> Optional[str]:
+        """The repository the PR's base branch lives on; None when unknown."""
+        return _pr_base()[1]
+
     def _dispatch(comment: Comment, result: CommentResult) -> FixOutcome:
         # result.classification (aliased to `c`) is guaranteed to be a valid
         # Classification object when disposition is "fix", and its attributes
@@ -378,6 +401,7 @@ def default_fix_dispatch(
             allowances=result.allowances,
             size_measure=size_measure if result.protections else None,
             base_branch=_pr_base_branch,
+            base_repo=_pr_base_repo,
         )
 
     return _dispatch

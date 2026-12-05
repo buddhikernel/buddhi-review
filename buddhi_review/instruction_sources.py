@@ -54,6 +54,12 @@ MAX_CHECK_TOTAL_CHARS = 4_000_000
 # unrelated lines to count as a located rule.
 _LOCATE_MIN_WORDS = 3
 
+# A line that starts a new Markdown block (a list item, a heading or a code
+# fence) is never joined to the line above it when a rule is located, and a
+# heading or fence line is never joined to the line below it either.
+_LOCATE_BLOCK_START_RE = re.compile(r"(?:[-*+]|\d+[.)])\s|#{1,6}(?:\s|$)|```|~~~")
+_LOCATE_BLOCK_ALONE_RE = re.compile(r"#{1,6}(?:\s|$)|```|~~~")
+
 
 # ── git, best-effort ─────────────────────────────────────────────────────────
 def git_out(cwd, args, timeout=15, *, env=None, raw=False):
@@ -140,14 +146,24 @@ def base_blob_reader(cwd, base_ref, cap, *,
     regular file; a chain of links, a target outside the repository, a folder
     or a submodule is None. An unsafe path (absolute, or climbing with ``..``)
     and a missing `base_ref` are None, so a caller never falls back to a disk
-    read. `env` as in :func:`git_out`."""
+    read. `env` as in :func:`git_out`.
+
+    After each call the reader's ``failed`` attribute says whether a git call
+    failed (a timeout, a partial clone that could not fetch the blob, git
+    missing), so a caller can tell a read that failed from a path the base
+    branch does not hold: both return None, but only the first leaves the file
+    unchecked."""
 
     def _blob(rel):
         rc, out = git_blob(cwd, f"{base_ref}:{rel}", cap, env=env)
+        if rc != 0:
+            reader.failed = True
         return out if rc == 0 else None
 
     def _mode(rel):
         rc, out = git_out(cwd, ["ls-tree", base_ref, "--", rel], env=env)
+        if rc != 0:
+            reader.failed = True             # absent is rc 0 with no output
         return out.split()[0] if rc == 0 and out.split() else None
 
     def _safe(rel):
@@ -158,6 +174,7 @@ def base_blob_reader(cwd, base_ref, cap, *,
     regular = ("100644", "100755")
 
     def reader(rel):
+        reader.failed = False
         if not (base_ref and cwd and _safe(rel)):
             return None
         mode = _mode(rel)
@@ -174,6 +191,7 @@ def base_blob_reader(cwd, base_ref, cap, *,
             return None                      # an escape, a chain or a folder
         return _blob(joined)
 
+    reader.failed = False
     return reader
 
 
@@ -521,7 +539,10 @@ def _base_files(top, tree, listed, tools):
                 complete = False             # left unread: the set is partial
                 continue
             reads += 1
-            text = base_blob_reader(top, tree, room + 1, env=env)(rel)
+            read = base_blob_reader(top, tree, room + 1, env=env)
+            text = read(rel)
+            if read.failed:
+                complete = False             # a failed read: the file is unchecked
             if text is not None and len(text) > room:
                 text, complete = text[:room], False
             texts[rel] = text
@@ -910,12 +931,37 @@ def check_set(cwd, base_ref, tools, *, home=None, disk=True):
     return files, base_found, base_complete
 
 
+def _wrapped_blocks(text):
+    """The soft-wrapped blocks of `text`: each a list of ``(line, words)``
+    pairs, one per physical line, whitespace collapsed. A blank line ends a
+    block, and so does a line that starts a list item, heading or fence
+    (:data:`_LOCATE_BLOCK_START_RE`), so separate paragraphs and items are never
+    joined."""
+    block = []
+    for n, line in enumerate(text.split("\n"), 1):
+        words = " ".join(line.split())
+        if not words or _LOCATE_BLOCK_START_RE.match(words):
+            if block:
+                yield block
+            block = []
+            if not words:
+                continue
+        block.append((n, words))
+        if _LOCATE_BLOCK_ALONE_RE.match(words):
+            yield block
+            block = []
+    if block:
+        yield block
+
+
 def locate_rule(quote, files):
-    """``(label, line)`` of the first line in `files` holding `quote`, runs of
-    whitespace collapsed on both sides, or None. A quote of fewer than three
-    words is too vague to locate and is None, and a quote never matches part
-    of a word, so an invented or vague quote reads as not found instead of
-    landing on an unrelated line."""
+    """``(label, line)`` of the first line in `files` where `quote` starts, runs
+    of whitespace collapsed on both sides, or None. A rule soft-wrapped across
+    lines is matched as one sentence (:func:`_wrapped_blocks`), and its first
+    line is the one named. A quote of fewer than three words is too vague to
+    locate and is None, and a quote never matches part of a word, so an
+    invented or vague quote reads as not found instead of landing on an
+    unrelated line."""
     want = " ".join((quote or "").split())
     if len(re.findall(r"\w+", want)) < _LOCATE_MIN_WORDS:
         return None
@@ -924,7 +970,12 @@ def locate_rule(quote, files):
         + re.escape(want)
         + (r"(?!\w)" if re.search(r"\w$", want) else ""))
     for f in files:
-        for n, line in enumerate(f.text.split("\n"), 1):
-            if pattern.search(" ".join(line.split())):
-                return f.label, n
+        for block in _wrapped_blocks(f.text):
+            starts, at = [], 0
+            for _, words in block:
+                starts.append(at)
+                at += len(words) + 1             # the joining space
+            m = pattern.search(" ".join(words for _, words in block))
+            if m:
+                return f.label, block[bisect.bisect_right(starts, m.start()) - 1][0]
     return None

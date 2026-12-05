@@ -298,6 +298,29 @@ def test_disk_false_reads_only_the_base(tmp_path):
     assert (files, found, complete) == ([], False, False)
 
 
+def test_a_failed_blob_read_marks_the_search_incomplete(tmp_path, monkeypatch):
+    """A blob read that fails (a timed-out ``git show`` in a partial clone)
+    leaves the file unchecked, so the set is incomplete; a path the base
+    branch does not hold is checked, and the set stays complete."""
+    home = _home(tmp_path)
+    repo = _repo(home / "ws", {"CLAUDE.md": "ROOT\n@absent.md\n"})
+    files, found, complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
+    assert found is True and complete is True    # absent import: still checked
+    assert _labels(files, "base") == ["CLAUDE.md"]
+
+    monkeypatch.setattr(isrc, "git_blob", lambda *a, **kw: (None, ""))
+    files, found, complete = \
+        isrc.check_set(str(repo.path), repo.base, ("claude",), home=home)
+    assert found is True and complete is False   # the read failed: unchecked
+    assert _labels(files, "base") == []
+
+    reader = isrc.base_blob_reader(str(repo.path), repo.base, 100)
+    assert reader("CLAUDE.md") is None and reader.failed is True
+    monkeypatch.undo()
+    assert reader("absent.md") is None and reader.failed is False
+
+
 # ── Links: one hop inside the base tree, nothing else ────────────────────────
 def test_base_blob_reader_link_rules(tmp_path):
     (tmp_path / "outside.md").write_text("OUTSIDE\n", encoding="utf-8")
@@ -464,6 +487,35 @@ def test_locate_rule_needs_a_distinctive_quote():
         assert isrc.locate_rule(partial, files) is None, partial
     assert isrc.locate_rule("Never push to", files) == ("CLAUDE.md", 2)
     assert isrc.locate_rule("Always ask me first.", files) == ("CLAUDE.md", 3)
+
+
+def test_locate_rule_matches_a_soft_wrapped_rule():
+    """A rule wrapped across lines is found at its first line; a blank line,
+    a list item or a heading is never joined to the line above it."""
+    text = ("# Rules\n"
+            "Intro line.\n"
+            "Always ask me\n"
+            "  first before\tediting any file.\n"
+            "\n"
+            "Never push\n"
+            "\n"
+            "to main today.\n"
+            "- Keep the tests\n"
+            "  green at all times.\n"
+            "- Ship\n"
+            "- it today now.\n"
+            "## Ship it\n"
+            "today without fail.\n")
+    files = [isrc.SourceFile("CLAUDE.md", "CLAUDE.md", text, "base")]
+    assert isrc.locate_rule("Always ask me first before editing any file.",
+                            files) == ("CLAUDE.md", 3)
+    assert isrc.locate_rule("first before editing any", files) == ("CLAUDE.md", 4)
+    assert isrc.locate_rule("Intro line. Always ask", files) == ("CLAUDE.md", 2)
+    assert isrc.locate_rule("Keep the tests green at all times",
+                            files) == ("CLAUDE.md", 9)
+    for apart in ("Never push to main", "Rules Intro line", "Ship it today now",
+                  "green at all times. - Ship", "Ship it today without"):
+        assert isrc.locate_rule(apart, files) is None, apart
 
 
 def test_sources_fingerprint_is_stable_and_content_sensitive():

@@ -57,7 +57,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, FrozenSet, Optional, Sequence, TextIO, Tuple, Union
 
 from buddhi_review import (claude_settings_guard, instruction_sources, lang_syntax,
-                          model_call, unicode_repair, worktree_target)
+                          merge, model_call, unicode_repair)
 from buddhi_review import pr_size as pr_size_mod
 from buddhi_review import protections as protections_mod
 from buddhi_review.classify import extract_json_object as _extract_json_object
@@ -437,9 +437,14 @@ _REFUSAL_SKIP_LOCKED_RE = re.compile(r'\blocked\b', re.IGNORECASE)
 # ask the user first"), not a validity judgment. Either half alone is not:
 # "this contradicts CLAUDE.md's naming style" judges the comment, and "this change
 # requires approval" names no project rule. Matched on the lower-cased reason.
+# The file names cover every instruction path a fixer loads, including the
+# folder rules (``.claude/rules/*.md``, ``*.instructions.md``) and
+# ``AGENTS.override.md``.
 _REFUSAL_SKIP_INSTRUCTION_RE = re.compile(
-    r'\b(?:claude\.md|agents\.md|gemini\.md|copilot-instructions|'
-    r'project\s+instructions?|project\s+rules?)\b')
+    r'\b(?:claude\.md|agents(?:\.override)?\.md|gemini\.md|copilot-instructions|'
+    r'project\s+instructions?|project\s+rules?)\b'
+    r'|(?<![\w.])\.claude/rules/[\w./-]*\.md\b'
+    r'|\b[\w-]+\.instructions\.md\b')
 _REFUSAL_SKIP_WORD_RE = re.compile(
     r'\b(?:ask(?:s|ed|ing)?|approval|confirm(?:s|ed|ing|ation)?|permission|'
     r'not\s+allowed|forbid(?:s|den|ding)?|prohibit(?:s|ed|ing)?|must\s+not|never|'
@@ -593,25 +598,84 @@ def _skip_admits_real(reason: str) -> bool:
 _BLOCKED_RULE_SHOWN_CHARS = 100
 
 
-def _blocked_detail(cwd: Optional[str], reason: str,
-                    base_branch: Optional[str] = None) -> str:
+def _clean_git_run(argv: Sequence[str], *, cwd: Optional[str] = None
+                   ) -> "subprocess.CompletedProcess[str]":
+    """The ``run`` seam :func:`_trusted_base_ref` hands the remote lookup:
+    ``git`` without any inherited ``GIT_*`` variable, as the instruction lookup
+    itself runs it, so the remotes listed are the same repository's."""
+    argv = list(argv)
+    rc, out = instruction_sources.git_out(cwd, argv[1:],
+                                          env=instruction_sources._git_env())
+    return subprocess.CompletedProcess(argv, 1 if rc is None else rc,
+                                       stdout=out, stderr="")
+
+
+def _trusted_base_ref(cwd: str, base_branch: str,
+                      base_repo: Optional[str]) -> Optional[str]:
+    """The commit ``refs/remotes/<remote>/<base_branch>`` holds, for the
+    configured remote that points at the pull request's base repository
+    `base_repo`, or None.
+
+    The remote is chosen by URL exactly as the run's trusted-base resolver
+    chooses it (``merge.PullRequestBase._remote``: the owner/repo `base_repo`
+    names, preferring its host among several, never a guess across hosts),
+    never ``origin`` by default: with ``origin`` on a contributor's fork, the
+    fork's same-named branch is not the base, and neither is a local branch of
+    that name. The tracking ref is read with ``show-ref --verify``, which takes
+    the name exactly, and its commit is returned: a missing tracking ref then
+    reads nothing, where ``rev-parse`` would fall back to a branch or tag
+    named ``refs/remotes/<remote>/<base>``. With no base repository, no
+    matching remote, an unusable name or no such ref, nothing is searched."""
+    if (not base_repo or not merge._REF_NAME_RE.fullmatch(base_branch)
+            or base_branch.startswith("-") or ".." in base_branch):
+        return None
+    resolver = merge.PullRequestBase("", None, run=_clean_git_run)
+    try:
+        remote = resolver._remote(merge._owner_repo(base_repo) or "",
+                                  merge._host(base_repo), cwd)
+    except merge._Unresolved:
+        return None
+    if not merge._REF_NAME_RE.fullmatch(remote) or remote.startswith("-"):
+        return None
+    shown = _clean_git_run(["git", "show-ref", "--verify", "--hash",
+                            f"refs/remotes/{remote}/{base_branch}"], cwd=cwd)
+    sha = (shown.stdout or "").strip() if shown.returncode == 0 else ""
+    return sha if merge._SHA_RE.fullmatch(sha) else None
+
+
+def _blocked_detail(
+        cwd: Optional[str], reason: str,
+        base_branch: Union[str, Callable[[], Optional[str]], None] = None,
+        base_repo: Union[str, Callable[[], Optional[str]], None] = None) -> str:
     """The text a person sees for a first-dispatch BLOCKED outcome.
 
     A ``BLOCKED: instruction <file>: "<words>"`` reason is checked against the
     instruction files the Claude fixer loads, in the copy on the pull request's
     base branch `base_branch` only (never the user's own files, an untracked
-    ``CLAUDE.local.md``, the head or the working tree): found, it names the
-    file and line (``BLOCKED by CLAUDE.md:12: "…"``); read but not found, it
-    says so. With no base branch given, one that does not resolve, or any other
-    reason, it is today's ``BLOCKED: <reason>``, and so is a quote not found in
-    a search that stopped at the lookup's limits (``check_set``'s
-    ``base_complete``), since a partial search cannot say the rule is absent.
-    The fixer's file name never narrows the search."""
+    ``CLAUDE.local.md``, the head or the working tree), read from the remote
+    whose URL names the pull request's base repository `base_repo`
+    (:func:`_trusted_base_ref`): found, it names the file and line
+    (``BLOCKED by CLAUDE.md:12: "…"``); read but not found, it says so. With no
+    base branch or base repository given, no remote pointing at that
+    repository, a base that does not resolve there, or any other reason, it is
+    today's ``BLOCKED: <reason>``, and so is a quote not found in a search that
+    stopped at the lookup's limits (``check_set``'s ``base_complete``), since a
+    partial search cannot say the rule is absent. The fixer's file name never
+    narrows the search."""
     plain = f"BLOCKED: {reason}"
     m = re.fullmatch(r'instruction\s+.+?:\s*"(.+)"', reason or "", re.IGNORECASE)
     if not m or not m[1].strip() or not cwd or not base_branch:
         return plain
-    base = worktree_target.resolve_baseref(cwd, base_branch)
+    # Lazy getters (each may run `gh pr view`) are called only here, once the
+    # reason has the instruction-quote shape, so tool failures and refusal-shaped
+    # reasons without a quote never pay for the lookup.
+    if callable(base_branch):
+        base_branch = base_branch()
+    if callable(base_repo):
+        base_repo = base_repo()
+    if not base_branch:
+        return plain
+    base = _trusted_base_ref(cwd, base_branch, base_repo)
     if not base:
         return plain
     # Only the files `claude -p` loads (the fixer, `default_fixer_runner`): a
@@ -2766,6 +2830,7 @@ def apply_fix(
     allowances: Sequence[str] = (),
     size_measure: Optional[Callable[[], object]] = None,
     base_branch: Union[str, Callable[[], Optional[str]], None] = None,
+    base_repo: Union[str, Callable[[], Optional[str]], None] = None,
 ) -> FixOutcome:
     """Dispatch one guided fix under the snapshot/rollback + safety-floor
     contracts. The caller maps a ``transient-failed`` outcome to an escalation.
@@ -2829,7 +2894,9 @@ def apply_fix(
 
     ``base_branch`` is the pull request's base branch name (or a callable that
     returns it, called only when needed); a ``BLOCKED: instruction …`` reason is
-    located in that branch's instruction files (:func:`_blocked_detail`)."""
+    located in that branch's instruction files (:func:`_blocked_detail`), read
+    from the remote that points at ``base_repo``, the pull request's base
+    repository (likewise a string or a callable); without it nothing is read."""
     protections = tuple(protections)
     allowances = tuple(allowances)
     snap = snapshot_worktree(cwd)
@@ -3031,8 +3098,7 @@ def apply_fix(
                 detail = (f"The fixer called this finding real but did not fix it: "
                           f"{skip_reason}" if admits_real
                           else _blocked_detail(
-                              cwd, blocked_reason,
-                              base_branch() if callable(base_branch) else base_branch))
+                              cwd, blocked_reason, base_branch, base_repo))
                 return FixOutcome(
                     status="transient-failed",
                     detail=detail,
