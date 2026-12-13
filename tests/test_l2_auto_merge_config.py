@@ -269,7 +269,6 @@ def _patch_run_loop(monkeypatch, cfg):
     monkeypatch.setattr(cli.round_driver, "enforce_repo_confirmation_gate",
                         lambda *a, **k: None)
     monkeypatch.setattr(cli.round_driver, "RoundDriver", _FakeDriver)
-    monkeypatch.setattr(cli.upsell, "maybe_emit_run_end_nudge", lambda *a, **k: None)
 
 
 def _run_loop_args(*extra):

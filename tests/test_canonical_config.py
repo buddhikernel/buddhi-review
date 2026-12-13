@@ -2576,7 +2576,6 @@ def _stub_wizard(monkeypatch):
     monkeypatch.setattr(wizard, "step_reviewers",
                         lambda *a, **k: (list(FLEET), {"copilot": True, "codex": True}))
     monkeypatch.setattr(wizard, "_offer_install_ready_for_ci", lambda *a, **k: None)
-    monkeypatch.setattr(wizard, "step_pro_trial", lambda *a, **k: None)
     monkeypatch.setattr(wizard, "step_repo_test_command", lambda *a, **k: None)
 
 

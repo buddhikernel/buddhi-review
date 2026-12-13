@@ -171,7 +171,7 @@ def test_no_context_keeps_the_bare_comment_fence():
     assert "[diff hunk]" not in prompt
 
 
-# ── Guards: this is the hands-on escalation quality ONLY — no dial, no upsell ──
+# ── Guards: this is the hands-on escalation quality ONLY — no dial, no tier talk ──
 
 def test_no_autopilot_dial_or_autonomy_level_leaks_in():
     # The autonomy dial and every level above hands-on are out of scope here.
@@ -181,10 +181,10 @@ def test_no_autopilot_dial_or_autonomy_level_leaks_in():
         assert forbidden not in blob, f"unexpected dial wording: {forbidden!r}"
 
 
-def test_no_upsell_or_tier_comparison_wording():
+def test_no_tier_comparison_wording():
     low = ESCALATION_CRITERIA.lower()
     for forbidden in ("upgrade", "paid", "premium", "free tier", "pro tier"):
-        assert forbidden not in low, f"unexpected upsell wording: {forbidden!r}"
+        assert forbidden not in low, f"unexpected tier wording: {forbidden!r}"
 
 
 def test_criteria_invent_no_label_outside_the_six():

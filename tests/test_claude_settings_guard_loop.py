@@ -81,7 +81,6 @@ def _drive(monkeypatch, repo, *, detached: bool, stub: ClaudeStub = None):
     monkeypatch.setattr(cli.round_driver, "enforce_repo_confirmation_gate", lambda *a, **k: None)
     monkeypatch.setattr(cli, "ConsoleNotifier",
                         lambda *a, **k: type("N", (), {"startup_log": lambda self: None})())
-    monkeypatch.setattr(cli.upsell, "maybe_emit_run_end_nudge", lambda *a, **k: None)
     monkeypatch.chdir(repo.primary if detached else repo.wt)
     args = cli.build_parser().parse_args(
         ["run-loop", "7", "--repo", "o/r", "--max-rounds", "3", "--cwd", str(repo.wt)])

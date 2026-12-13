@@ -49,11 +49,6 @@ classifiers = [
 dependencies = [
     "buddhikernel>=0.1",
     "PyYAML>=6.0",
-    # The trial offer matches the published wheels' tags against this interpreter's
-    # (packaging.tags). 24.0 is the first release that tags a free-threaded
-    # (--disable-gil) interpreter correctly; an older one would accept a wheel that
-    # pip then refuses to install.
-    "packaging>=24.0",
     # The protections reader's one parser (it bundles cmark-gfm 0.29.0.gfm.13). Pinned
     # exactly, so every install reads a description's structure the same way.
     "multimark==0.4.0",
@@ -68,7 +63,7 @@ buddhi-review = "buddhi_review.cli:main"
 # Review-loop backends are discovered through this generic entry-points group; the
 # front-door dispatcher runs the highest-priority active one (else the free engine).
 # The skill ships only the free backend. A separately-installed package may register
-# its own backend under the same group to take over /review-pr and /open-pr.
+# its own backend under the same group.
 [project.entry-points."buddhi_review.backends"]
 free = "buddhi_review.backends:FreeBackend"
 

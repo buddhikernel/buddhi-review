@@ -633,7 +633,6 @@ def _heal_at_loop_entry(repo):
         mp.setattr(cli.round_driver, "enforce_repo_confirmation_gate", lambda *a, **k: None)
         mp.setattr(cli, "ConsoleNotifier",
                    lambda *a, **k: SimpleNamespace(startup_log=lambda: None))
-        mp.setattr(cli.upsell, "maybe_emit_run_end_nudge", lambda *a, **k: None)
         args = cli.build_parser().parse_args(
             ["run-loop", "7", "--repo", "o/r", "--max-rounds", "3", "--cwd", str(repo.wt)])
         with redirect_stdout(io.StringIO()):

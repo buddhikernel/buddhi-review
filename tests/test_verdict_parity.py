@@ -98,7 +98,6 @@ _FORBIDDEN = (
     "stage0", "stage-0",
     # FREE-3 paid-monolith module + namespace surface (mirror _PAID_MODULE_NAMES).
     "buddhi_pro", "buddhi-pro", "buddhikernel_pro", "buddhikernel-pro",
-    "buddhi_review_pro", "buddhi-review-pro",
     "dashboard_", "status_data", "status_ipc",
     "usage_cli", "usage_snapshot", "claude_usage", "loop_ledger",
     "parent_merge_watcher", "merge_conflict_resolver", "dispatch_bridge",

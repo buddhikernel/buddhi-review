@@ -29,7 +29,6 @@ are sane; the skill works with no env vars at all.
 | `GH_TOKEN` / `GITHUB_TOKEN` | CI/non-interactive `gh` auth | unset | treated as authed when either is set |
 | `NO_COLOR` / `BUDDHI_LOOP_NO_COLOR` | Disable ANSI colour | colour on | presence-toggle |
 | `BUDDHI_LOOP_NO_LINKS` | Disable OSC-8 / `file://` hyperlinks (keeps colour) | links on | presence-toggle |
-| `BUDDHI_NO_UPSELL` | Silence the locked "paid tier" upgrade teasers (the `/review-pr setup` nudges and the end-of-run upgrade line) | teasers shown | blank/unset → teasers render |
 | `BUDDHI_ALLOW_UNCONFIRMED_REPO` | Run on the built-in defaults instead of stopping when a repo has no confirmed reviewer fleet and no global default fleet (bypasses the confirmation gate) | gate enforced (exits with a setup banner) | blank/unset → gate enforced |
 | `BUDDHI_ALLOW_PRIMARY_CHECKOUT` | Let the loop run in the repo's PRIMARY checkout while it sits on the PR branch (bypasses the worktree-isolation refusal) | refused (the loop exits) | blank/unset → refused |
 

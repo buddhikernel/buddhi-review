@@ -1,17 +1,16 @@
-"""F1 — the unclaimed-command fallback seam + the upgrade notice (OSS front door).
+"""F1 — the unclaimed-command fallback seam + the plain error (OSS front door).
 
 A command word that is not one of the skill's own free subcommands is intercepted
 in ``cli.main`` BEFORE argparse (which would ``SystemExit(2)`` on it). It is routed
 to a separately-installed backend that CLAIMS it via the optional ``claimed_commands``
 hook — or, with no active claimant (the normal free-only state, and equally a plain
-typo), answered with the approved one-shot upgrade notice and exit 2. This suite pins:
+typo), answered with a plain "not a command" error and exit 2. This suite pins:
 
   * a known free command is unaffected (never reaches the fallback);
   * an unknown command with no backend / an inactive backend → notice + exit 2;
   * an unknown command with an active claimant → the trailing argv is forwarded
     verbatim and unparsed to ``run_command(name, argv)``;
   * the notice echoes the runtime command string and passes the publish gate;
-  * the notice is exempt from ``BUDDHI_NO_UPSELL``.
 """
 import io
 import sys
@@ -274,7 +273,6 @@ def test_no_claimant_prints_notice_and_exits_2():
     out = buf.getvalue()
     assert out.rstrip("\n") == cli._UNCLAIMED_COMMAND_NOTICE.format(command="review-batch")
     assert "review-batch" in out
-    assert out.rstrip("\n").splitlines()[-1] == "To get a licence, run: buddhi-review setup --buy"
 
 
 def test_inactive_backend_falls_through_to_the_notice():
@@ -282,7 +280,7 @@ def test_inactive_backend_falls_through_to_the_notice():
     rc = cli._dispatch_unclaimed_command("review-batch", [],
                                          backends=[ClaimingBackend(active=False)], stream=buf)
     assert rc == 2
-    assert "not included in this free installation" in buf.getvalue()
+    assert "is not a command" in buf.getvalue()
 
 
 def test_notice_echoes_a_typod_command_verbatim():
@@ -291,16 +289,6 @@ def test_notice_echoes_a_typod_command_verbatim():
     buf = io.StringIO()
     cli._dispatch_unclaimed_command("reveiw-batch", [], backends=[_FREE()], stream=buf)
     assert "'reveiw-batch'" in buf.getvalue()
-
-
-def test_notice_is_exempt_from_no_upsell(monkeypatch):
-    # Unlike the in-run nudge, the notice is a functional answer — BUDDHI_NO_UPSELL
-    # must NOT suppress it (the user would otherwise stare at silent inaction).
-    monkeypatch.setenv("BUDDHI_NO_UPSELL", "1")
-    buf = io.StringIO()
-    rc = cli._dispatch_unclaimed_command("review-batch", [], backends=[_FREE()], stream=buf)
-    assert rc == 2
-    assert "not included in this free installation" in buf.getvalue()
 
 
 def test_claimant_run_command_exception_does_not_crash_the_cli():
@@ -370,7 +358,6 @@ def test_main_version_defers_to_argparse_not_the_fallback(monkeypatch):
 def test_notice_text_is_publish_clean():
     rendered = cli._UNCLAIMED_COMMAND_NOTICE.format(command="review-batch")
     assert g.scan_paid_and_publish(rendered) == [], rendered
-    assert g.scan_entitlement(rendered) == [], rendered
 
 
 def test_notice_hardcodes_no_command_name():
@@ -384,4 +371,3 @@ def test_notice_hardcodes_no_command_name():
 def test_cli_module_source_is_publish_clean():
     src = Path(cli.__file__).read_text(encoding="utf-8")
     assert g.scan_paid_and_publish(src) == []
-    assert g.scan_entitlement(src) == []

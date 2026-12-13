@@ -23,8 +23,8 @@ Subcommands:
                    unidentifiable interpreter is told what to run, never written to.
 
 Any other command word is not one of ours: it is routed to a separately-installed
-backend that CLAIMS it (which runs it), or — the normal free-only state, and equally
-a plain typo — answered with a one-shot upgrade notice and exit 2 (never a half-run).
+backend that CLAIMS it (which runs it), or — the normal no-backend state, and equally
+a plain typo — answered with a plain "not a command" error and exit 2 (never a half-run).
 See :func:`_dispatch_unclaimed_command`.
 
 Answers come from the terminal.
@@ -40,7 +40,7 @@ from typing import Callable, List, Optional, TextIO
 
 from buddhi_review import (
     __version__, claude_settings_guard, gh_ingest, merge, model_call, round_driver,
-    update_banner, upsell,
+    update_banner,
 )
 from buddhi_review.actuators import default_fix_dispatch
 from buddhi_review.adapter import ReviewAdapter
@@ -133,7 +133,7 @@ def _review_pr(args: argparse.Namespace) -> int:
     # fully fail-open so it never blocks or delays the launch.
     update_banner.maybe_emit_update_banner(cwd=cwd, stream=sys.stderr)
     # Resolve auto-merge to a concrete bool BEFORE the backend hand-off, so the
-    # resolved value reaches a separately-installed PRO backend as a definite bool
+    # resolved value reaches a separately-installed backend as a definite bool
     # via the argv seam (an unset None would otherwise let per-repo config be lost
     # at the seam). Resolved again in run-loop for a directly-invoked engine.
     # Only load config when the flag is unset AND a repo is given: an explicit
@@ -254,9 +254,6 @@ def _run_loop(args: argparse.Namespace) -> int:
         return 1
     print(f"\nreview-pr PR #{args.pr}: {outcome.status} after {outcome.rounds} round(s)"
           + (" — landed (merged)" if outcome.merged else ""))
-    # A transient, contextual upgrade nudge — shown only when this free run handed
-    # work back to a human AND no active paid backend is present (all gating inside).
-    upsell.maybe_emit_run_end_nudge(outcome.status)
     return 0 if outcome.status == "clean" else 1
 
 
@@ -285,7 +282,6 @@ def _open_pr(args: argparse.Namespace) -> int:
 def _setup(args: argparse.Namespace) -> int:
     from buddhi_review import wizard
     argv: List[str] = ["--repo", args.repo] if getattr(args, "repo", None) else []
-    argv += [f"--{name}" for name in ("buy", "activate", "recover") if getattr(args, name, False)]
     return wizard.run(argv=argv or None)
 
 
@@ -590,8 +586,8 @@ def _detect_rebase_base(args: argparse.Namespace) -> str:
 def _rebase_check(args: argparse.Namespace) -> int:
     """The ``rebase-check`` verb: report rebase state as JSON + guidance.
 
-    Strictly check-only, on every tier — never mutates. The paid-capability
-    action verb is the separate ``rebase`` subcommand (see ``_rebase``)."""
+    Strictly check-only, on every tier — never mutates. The action
+    verb is the separate ``rebase`` subcommand (see ``_rebase``)."""
     from buddhi_review import rebase_gate
 
     cwd = args.cwd or os.getcwd()
@@ -607,20 +603,20 @@ def _rebase_check(args: argparse.Namespace) -> int:
 
 
 def _rebase(args: argparse.Namespace) -> int:
-    """The ``rebase`` verb: the paid-capability ACTION verb.
+    """The ``rebase`` verb: the rebase ACTION verb.
 
-    On free tier (no active backend exposing ``run_rebase``), this prints
+    With no active backend exposing ``run_rebase``, this prints
     the same manual guidance as ``rebase-check`` and declines to mutate the
-    repo itself. On paid tier, it delegates the actual rebase to the backend."""
+    repo itself. Otherwise it delegates the actual rebase to the backend."""
     from buddhi_review import rebase_gate
     from buddhi_review.backends import discover_backends, select_backend
 
     cwd = args.cwd or os.getcwd()
     base = _detect_rebase_base(args)
 
-    # Capability hook: resolve the active backend so a paid ``run_rebase`` can
-    # take over the action. The free FreeBackend has no ``run_rebase``, so it
-    # is silently treated as free-tier inside ``run_rebase_verb``.
+    # Capability hook: resolve the active backend so a backend's ``run_rebase``
+    # can take over the action. The built-in FreeBackend has no ``run_rebase``, so it
+    # is treated as having none inside ``run_rebase_verb``.
     try:
         backend = select_backend(discover_backends())
     except Exception:
@@ -681,11 +677,11 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--json-only", action="store_true",
                     help="print only the JSON result, no guidance text")
 
-    # S2 — the rebase action verb (paid-capability hook; free tier declines
+    # S2 — the rebase action verb (backend hook; without a backend it declines
     # to mutate and prints the same manual guidance as rebase-check).
     rb = sub.add_parser("rebase",
-                        help="rebase onto the base branch (paid tier); free "
-                             "tier prints manual guidance and does not mutate")
+                        help="rebase onto the base branch (when a backend provides it); "
+                             "otherwise prints manual guidance and does not mutate")
     rb.add_argument("--cwd", help="repo directory (default: cwd)")
     rb.add_argument("--base", default=None,
                     help="base branch to rebase onto (default: auto-detect origin/HEAD)")
@@ -696,16 +692,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="print only the JSON result, no guidance text")
 
     sp = sub.add_parser("setup", help="interactive onboarding wizard")
-    mode = sp.add_mutually_exclusive_group()
-    mode.add_argument("--repo", help="pre-bind this owner/repo (per-repo confirm mode)")
-    mode.add_argument("--buy", action="store_true",
-                      help="buy Buddhi Review Pro in your browser and set it up on this computer")
-    mode.add_argument("--activate", action="store_true",
-                      help="set up Buddhi Review Pro with a setup code from the website or "
-                           "from the person who bought your seat")
-    mode.add_argument("--recover", action="store_true",
-                      help="move your own Buddhi Review Pro seat to this computer, or change "
-                           "your recovery address")
+    sp.add_argument("--repo", help="pre-bind this owner/repo (per-repo confirm mode)")
 
     stp = sub.add_parser("status", help="print per-repo setup status as JSON (for the skill gate)")
     stp.add_argument("--repo", required=True, help="owner/repo to report on")
@@ -740,21 +727,14 @@ def build_parser() -> argparse.ArgumentParser:
 # dispatch runs, so a command word that is not one of our own free subcommands has to
 # be intercepted in main() ahead of parse_args. Such a command may be claimed by a
 # separately-installed, active backend (which runs it), or answered with the notice
-# below — the normal free-only outcome, and equally what a plain typo gets.
+# below — the normal no-backend outcome, and equally what a plain typo gets.
 
-# The upgrade notice (approved verbatim 2026-07-12, gate H1; its last line now points
-# at `setup --buy`, which buys from the tool itself) printed when no installed
-# backend claims the command. The free tree ships NO list of non-free command names,
-# so a command whose paid access has lapsed and one that never existed are
-# indistinguishable here; the wording is deliberately true for BOTH and asserts
-# nothing about whether the command is real. ``{command}`` is echoed from the runtime
-# invocation — no command name is ever hard-coded. This is a functional "why did
-# nothing happen?" answer, so it is exempt from BUDDHI_NO_UPSELL and any nudge
-# frequency cap (execution-plan §B2a / §E item 9c).
+# The plain error printed when no installed backend claims the command. The free tree
+# ships NO list of other command names, so a command that never existed and one a
+# separately-installed backend would have claimed are indistinguishable here; the
+# wording is true for both. ``{command}`` is echoed from the runtime invocation.
 _UNCLAIMED_COMMAND_NOTICE = (
-    "The '{command}' command is not included in this free installation.\n"
-    "If you have a Buddhi licence, renew or reactivate it and run the command again.\n"
-    "To get a licence, run: buddhi-review setup --buy"
+    "buddhi-review: '{command}' is not a command. Run 'buddhi-review --help' for the list."
 )
 
 
@@ -804,7 +784,7 @@ def _dispatch_unclaimed_command(command: str, trailing: List[str], *,
     ``claimed_commands`` hook (never part of the Backend Protocol); the highest-
     priority active claimant runs it, receiving the command name and the trailing
     argv verbatim and unparsed. With no active claimant the front door prints the
-    upgrade notice and exits 2 — it never half-runs a command it does not own.
+    plain error and exits 2 — it never half-runs a command it does not own.
     ``backends`` / ``stream`` are injectable for tests.
     """
     backend = select_command_backend(command, backends=backends)
@@ -824,7 +804,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     # Intercept a non-free command BEFORE argparse (which would SystemExit(2) on it):
-    # a claiming backend runs it, else it gets the upgrade notice.
+    # a claiming backend runs it, else it gets the plain error.
     command, trailing = _split_command(raw_argv)
     if command is not None and command not in _known_commands(parser):
         return _dispatch_unclaimed_command(command, trailing)

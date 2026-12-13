@@ -2054,7 +2054,7 @@ def test_gh_seams_a_partly_read_history_still_blocks_on_an_open_thread(monkeypat
 
 def test_the_real_engine_wires_the_description_reader(monkeypatch):
     import argparse
-    from buddhi_review import cli, claude_settings_guard, model_call, upsell
+    from buddhi_review import cli, claude_settings_guard, model_call
     captured, reads = {}, []
 
     class Driver:
@@ -2070,7 +2070,6 @@ def test_the_real_engine_wires_the_description_reader(monkeypatch):
     monkeypatch.setattr(round_driver, "enforce_repo_confirmation_gate", lambda *a, **k: None)
     monkeypatch.setattr(round_driver, "RoundDriver", Driver)
     monkeypatch.setattr(model_call, "text_runner", lambda *a, **k: (lambda p: ""))
-    monkeypatch.setattr(upsell, "maybe_emit_run_end_nudge", lambda *a, **k: None)
     monkeypatch.setattr(gh_ingest, "fetch_pr_body", lambda pr, repo=None, cwd=None: reads.append((pr, repo, cwd)) or "b")
     args = argparse.Namespace(pr="7", repo="o/r", cwd="/somewhere", max_rounds=1, verify_fixes="auto",
                               fix_pr_description=True, auto_merge=False, rr=False, rr_active=False,

@@ -43,8 +43,8 @@ Understanding the trust boundary helps you scope a report:
 - **It makes no outbound network connections of its own.** The reviewers it triggers
   run on GitHub Actions or each vendor's service; the loop itself only drives the
   local CLIs above.
-- **It performs no license, lease, or activation check** and ships no compiled
-  extension. The published wheel is pure Python you can read end to end.
+- **It ships no compiled extension.** The published wheel is pure Python you can
+  read end to end.
 
 Credentials (a Claude token, a `GH_TOKEN`) are never baked into the package: they
 stay in your shell environment or in GitHub repo secrets.

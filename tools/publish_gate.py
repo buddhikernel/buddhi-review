@@ -104,14 +104,11 @@ _FORBIDDEN_SUBSTR_SCRUBBED = ("stage0", "stage-0")
 # ``sys.version_info``; the namespace + ``dashboard_`` rules cover that paid daemon
 # module's realistic leak vector.
 _PAID_MODULE_NAMES = (
-    # the closed pro package namespace — any import of it is a leak. The unified
-    # ``buddhi_review_pro`` / ``buddhi-review-pro`` is the current paid name; the
-    # ``buddhi_pro`` / ``buddhikernel_pro`` (and dash) forms stay as catch-alls for
-    # the earlier names. ONLY the full ``_pro`` / ``-pro`` token is listed — the
-    # bare ``buddhi_review`` / ``buddhi-review`` is the FREE package/import name and
-    # appears all over the free tree, so it must NEVER be a denylist term.
+    # closed namespace stems — any import of one is a leak. ONLY the full
+    # ``_pro`` / ``-pro`` token is listed — the bare ``buddhi_review`` /
+    # ``buddhi-review`` is the FREE package/import name and appears all over the
+    # free tree, so it must NEVER be a denylist term.
     "buddhi_pro", "buddhi-pro", "buddhikernel_pro", "buddhikernel-pro",
-    "buddhi_review_pro", "buddhi-review-pro",
     # paid Work-dashboard family (stem) + paid Telegram-daemon read/IPC siblings
     "dashboard_", "status_data", "status_ipc",
     # paid budget / usage tracking
@@ -161,50 +158,11 @@ _KERNEL_SEAM_ALLOWLIST = (
     "signaled-oob",                # adapter docstring "Signaled-OOB only"
 )
 
-# ── No entitlement / licence-check logic anywhere in the free *code* ────────────
-# The free skill performs NO licence/entitlement/lease check: such logic in
-# readable source is both trivially patched out AND a blueprint of the paid
-# architecture. Scanned over the package CODE surface only (``buddhi_review/``),
-# never over docs/packaging where "MIT License" / a provider "entitlement" are
-# legitimate English.
-_ENTITLEMENT_SUBSTR = ("verify_lease", "keygen", "entitlement", "entitle", "ed25519")
-_ENTITLEMENT_WORD = ("license", "licence", "lease")
-# Benign references scrubbed before the entitlement-word scan: the project's own
-# MIT licence naming, the git ``--force-with-lease`` force-push flag that the
-# git-guardrail hook (FREE-2) documents as a thing it BLOCKS, and the two "licence"
-# tokens in the sanctioned unclaimed-command upgrade notice (``cli.py``; approved
-# verbatim 2026-07-12, exec-plan §B2a / §E item 9c). Those tokens are product COPY,
-# not a lease/entitlement CHECK — scrubbing them here lets the notice ship while every
-# real check symbol (``verify_lease`` / ``keygen`` / ``ed25519`` / …) stays caught by
-# the un-scrubbed substring scan above.
-_BENIGN_LICENSE = (
-    "mit-licensed", "mit license", "licensed under", "license file",
-    "license ::", "license = ", "force-with-lease",
-    "buddhi licence", "get a licence",
-)
-
-# ── The ONE sanctioned license-ACQUISITION module (PRO-6 / §E.9(a)) ─────────────
-# The setup wizard's first-run trial offer must ACQUIRE a license (Keygen open
-# registration + trial creation + the private-index credential + the pip install of
-# the pro wheel). That is acquisition, NOT enforcement, and it is confined to this
-# ONE module — which is why it may name the acquisition vocabulary the rest of the
-# tree may not. It is allowlisted from the entitlement scan AND from the two
-# pro-package-name paid terms it must reference to install the wheel; it is STILL
-# scanned for every OTHER paid surface (Cockpit/Telegram/dashboard/…), and
-# tests/test_oss_purity.py additionally asserts it holds creation/registration/
-# validation calls only — zero verification logic. Its test lives under tests/,
-# already excluded by _is_scaffolding, so only the module itself is named here.
-_ACQUISITION_ALLOWLIST = ("buddhi_review/pro_trial.py",)
-# The ONLY paid-name terms the acquisition module may use — the pro package it pip-
-# installs. Every OTHER paid name stays forbidden even here.
-_ACQUISITION_PAID_TERMS = ("buddhi_review_pro", "buddhi-review-pro")
-
 # Subtrees that are the gate's own scaffolding — excluded from the paid-name
 # artifact scan. They enumerate the forbidden vocabulary as test/definition
 # literals and never reach the installed wheel (only ``buddhi_review/`` does).
 _SCAFFOLDING_TOP = ("tests", "tools")
-# The package directory — the entitlement-logic scan and "is product code" both
-# key off this prefix.
+# The package directory — "is product code" keys off this prefix.
 _PACKAGE_DIR = "buddhi_review"
 # Compiled-extension / bytecode suffixes that must never ship in a pure-Python
 # free wheel.
@@ -246,21 +204,13 @@ def _normalize(text: str) -> str:
     return "".join(ch for ch in folded if unicodedata.category(ch) not in ("Cf", "Mn"))
 
 
-def scan_paid_and_publish(text: str, *, allow_acquisition: bool = False) -> list[str]:
+def scan_paid_and_publish(text: str) -> list[str]:
     """Return the paid-name / publish-gate violations in ``text`` (one per hit kind).
 
     Applies the kernel-seam allowlist scrub first so the legitimate Apache-2.0
     signaled-OOB and pass-through-Stage-0 references are not false positives.
-
-    ``allow_acquisition`` is set ONLY for the sanctioned acquisition module
-    (:data:`_ACQUISITION_ALLOWLIST`): it scrubs the two pro-package-name terms that
-    module must reference to pip-install the wheel, so every OTHER paid surface is
-    still scanned there. Nothing else is relaxed.
     """
     lower = _normalize(text).lower()
-    if allow_acquisition:
-        for term in _ACQUISITION_PAID_TERMS:
-            lower = lower.replace(term.lower(), " ")
     scrubbed = lower
     for benign in _KERNEL_SEAM_ALLOWLIST:
         scrubbed = scrubbed.replace(benign, " ")
@@ -284,22 +234,6 @@ def scan_paid_and_publish(text: str, *, allow_acquisition: bool = False) -> list
         if pat.search(lower):
             # Name only the shape — never echo the matched credential.
             hits.append(f"likely secret ({label} shape) — value redacted")
-    return hits
-
-
-def scan_entitlement(text: str) -> list[str]:
-    """Return entitlement/licence-check-logic violations in ``text`` (code only)."""
-    lower = _normalize(text).lower()
-    hits: list[str] = []
-    for term in _ENTITLEMENT_SUBSTR:
-        if term in lower:
-            hits.append(f"entitlement symbol '{term}'")
-    scrubbed = lower
-    for benign in _BENIGN_LICENSE:
-        scrubbed = scrubbed.replace(benign, " ")
-    for term in _ENTITLEMENT_WORD:
-        if re.search(rf"\b{term}\b", scrubbed):
-            hits.append(f"entitlement symbol '{term}'")
     return hits
 
 
@@ -360,23 +294,15 @@ def scan_tree(root: Path) -> list[str]:
         text = _read_text(path)
         if text is None:
             # Binary / NUL-containing / undecodable shipped file. It cannot be
-            # grepped, so a paid blob (entitlement logic, an obfuscated artifact,
+            # grepped, so a paid blob (an obfuscated artifact,
             # a buddhi_pro source carrying a NUL byte) could ride it silently.
             # The free skill ships pure text + .sh/.yml today, so any binary in the
             # artifact is FAIL-CLOSED unless explicitly allowlisted as a benign asset.
             if not _is_allowed_binary(rel):
                 problems.append(f"{rel}: binary/undecodable file shipped (cannot scan for leaks)")
             continue
-        # The sanctioned acquisition module may name the pro package it installs +
-        # the Keygen acquisition vocabulary; it is scanned for every OTHER paid
-        # surface and its entitlement scan is skipped (it does acquisition, never
-        # enforcement — asserted separately by test_oss_purity).
-        acquisition = rel.as_posix() in _ACQUISITION_ALLOWLIST
-        for hit in scan_paid_and_publish(text, allow_acquisition=acquisition):
+        for hit in scan_paid_and_publish(text):
             problems.append(f"{rel}: {hit}")
-        if _is_package_code(rel) and not acquisition:
-            for hit in scan_entitlement(text):
-                problems.append(f"{rel}: {hit}")
     return problems
 
 

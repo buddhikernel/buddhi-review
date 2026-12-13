@@ -269,8 +269,8 @@ def _utcnow() -> datetime:
 #   <!-- claude-review-unavailable-v1 type=rate_limited resets_at=<epoch> -->
 #   <!-- claude-review-unavailable-v1 type=credits_exhausted -->
 # The free loop acts on type=rate_limited ONLY: it releases claude from the wait
-# and re-summons it once the reset instant passes. type=credits_exhausted is a
-# paid-tier concept (the workflow still emits it, but the free loop has no
+# and re-summons it once the reset instant passes. type=credits_exhausted is not
+# acted on here (the workflow still emits it, but the loop has no
 # billing-mode split, so it is logged and ignored — the reviewer falls through
 # to the ordinary silent handling).
 CLAUDE_UNAVAILABLE_MARKER_RE = re.compile(
@@ -1763,7 +1763,7 @@ class RoundDriver:
         loop acts on ``type=rate_limited`` ONLY: it records the reset instant and
         releases claude from the wait so the window is not burned; the timed
         comeback re-summons it once the reset passes. ``type=credits_exhausted``
-        is a paid-tier concept (no billing-mode split here) — logged and ignored,
+        is not acted on here (no billing-mode split) — logged and ignored,
         so claude falls through to the ordinary silent handling."""
         newest = None  # (parsed_datetime_or_None, match, created_at_str)
         for c in fresh:
