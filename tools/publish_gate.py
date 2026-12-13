@@ -471,9 +471,11 @@ def _blank(text: str, terms) -> str:
 Key = tuple[str, str]
 
 
-def _restricted_in(view: str, rules: Matcher | None) -> list[tuple[Key, int]]:
-    """Restricted terms and credential shapes in one lowercase view, with offsets."""
-    scrubbed = _blank(view, _KERNEL_SEAM_ALLOWLIST)
+def _restricted_in(view: str, rules: Matcher | None, *, seams: bool = True) -> list[tuple[Key, int]]:
+    """Restricted terms and credential shapes in one lowercase view, with offsets.
+    ``seams`` applies the kernel-seam allowlist, which is for the text of a file; a
+    name is matched without it (see :func:`_name_keys`)."""
+    scrubbed = _blank(view, _KERNEL_SEAM_ALLOWLIST) if seams else view
     found = [(("restricted", d), off) for d, off in (rules or _RULES).locate(view, scrubbed)]
     found.extend(_secret_shapes_in(view))
     return found
@@ -600,9 +602,10 @@ def _name_keys(text: str, rules: Matcher | None, entitlement_rules: Matcher | No
                *, words: bool) -> list[Key]:
     """The rules a name (a path or one of its segments) matches: the restricted
     terms and credential shapes, the check-logic symbols and, with ``words``, the
-    plain check words."""
+    plain check words. The kernel-seam allowlist excuses references in a file's text,
+    never a name, so an allowlisted phrase in a path hides nothing."""
     def finder(view: str) -> list[tuple[Key, int]]:
-        found = _restricted_in(view, rules) + _check_symbols_in(view, entitlement_rules)
+        found = _restricted_in(view, rules, seams=False) + _check_symbols_in(view, entitlement_rules)
         return found + _check_words_in(view) if words else found
 
     return list(_scan_views(text, finder))

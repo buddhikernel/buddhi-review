@@ -671,6 +671,17 @@ def test_each_former_namespace_spelling_is_rejected_as_a_path_name(entry, tmp_pa
     assert not [p for p in problems if ":1:" in p], "nothing in the contents is found"
 
 
+@pytest.mark.parametrize("term", [*_SYN_SCRUBBED, *_SYN_WORD])
+def test_the_kernel_seam_allowlist_never_excuses_a_path_name(term, tmp_path, monkeypatch):
+    """The allowlist is for references in a file's text. The same spelling as a member
+    name is still a finding, and the name is withheld from it."""
+    seam = f"lib.{term}.seam"
+    monkeypatch.setattr(g, "_KERNEL_SEAM_ALLOWLIST", (seam,))
+    root = _tree(tmp_path, {f"buddhi_review/{seam}/mod.py": "x = 1\n", "buddhi_review/ok.py": f"# {seam}\n"})
+    assert g.scan_tree(root, _SYN, _SYN_ENT) == [
+        f"buddhi_review/{_mark(term)}/mod.py: path name matches rule {_number(term)}"]
+
+
 def test_a_plain_check_word_in_a_path_name_is_not_a_finding(tmp_path):
     """The licence file and a module named for the word ship legitimately: the plain
     check words are held back from a displayed path, but never reject one."""
