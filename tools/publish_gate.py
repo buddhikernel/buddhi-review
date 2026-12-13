@@ -107,7 +107,9 @@ _PAID_MODULE_NAMES = (
     # closed namespace stems — any import of one is a leak. ONLY the full
     # ``_pro`` / ``-pro`` token is listed — the bare ``buddhi_review`` /
     # ``buddhi-review`` is the FREE package/import name and appears all over the
-    # free tree, so it must NEVER be a denylist term.
+    # free tree, so it must NEVER be a denylist term. The set is deliberately
+    # limited to these stems: this file is public, so every entry is itself a
+    # published mention. Do not extend it with further package names.
     "buddhi_pro", "buddhi-pro", "buddhikernel_pro", "buddhikernel-pro",
     # paid Work-dashboard family (stem) + paid Telegram-daemon read/IPC siblings
     "dashboard_", "status_data", "status_ipc",
@@ -158,11 +160,27 @@ _KERNEL_SEAM_ALLOWLIST = (
     "signaled-oob",                # adapter docstring "Signaled-OOB only"
 )
 
+# ── No entitlement / licence-check logic anywhere in the free *code* ────────────
+# The free skill always runs: it performs NO licence/entitlement/lease check.
+# Scanned over the package CODE surface only (``buddhi_review/``), never over
+# docs/packaging where "MIT License" / a provider "entitlement" are legitimate
+# English. No module is exempt.
+_ENTITLEMENT_SUBSTR = ("verify_lease", "keygen", "entitlement", "entitle", "ed25519")
+_ENTITLEMENT_WORD = ("license", "licence", "lease")
+# Benign references scrubbed before the entitlement-word scan: the project's own
+# MIT licence naming and the git ``--force-with-lease`` flag. The substring scan
+# above runs un-scrubbed, so a real check symbol is never masked.
+_BENIGN_LICENSE = (
+    "mit-licensed", "mit license", "licensed under", "license file",
+    "license ::", "license = ", "force-with-lease",
+)
+
 # Subtrees that are the gate's own scaffolding — excluded from the paid-name
 # artifact scan. They enumerate the forbidden vocabulary as test/definition
 # literals and never reach the installed wheel (only ``buddhi_review/`` does).
 _SCAFFOLDING_TOP = ("tests", "tools")
-# The package directory — "is product code" keys off this prefix.
+# The package directory — the entitlement-logic scan and "is product code" both
+# key off this prefix.
 _PACKAGE_DIR = "buddhi_review"
 # Compiled-extension / bytecode suffixes that must never ship in a pure-Python
 # free wheel.
@@ -237,6 +255,22 @@ def scan_paid_and_publish(text: str) -> list[str]:
     return hits
 
 
+def scan_entitlement(text: str) -> list[str]:
+    """Return entitlement/licence-check-logic violations in ``text`` (code only)."""
+    lower = _normalize(text).lower()
+    hits: list[str] = []
+    for term in _ENTITLEMENT_SUBSTR:
+        if term in lower:
+            hits.append(f"entitlement symbol '{term}'")
+    scrubbed = lower
+    for benign in _BENIGN_LICENSE:
+        scrubbed = scrubbed.replace(benign, " ")
+    for term in _ENTITLEMENT_WORD:
+        if re.search(rf"\b{term}\b", scrubbed):
+            hits.append(f"entitlement symbol '{term}'")
+    return hits
+
+
 # ── File / artifact helpers ─────────────────────────────────────────────────────
 def _read_text(path: Path) -> str | None:
     """Read ``path`` as text; return None for binary or non-UTF-8 files.
@@ -294,7 +328,7 @@ def scan_tree(root: Path) -> list[str]:
         text = _read_text(path)
         if text is None:
             # Binary / NUL-containing / undecodable shipped file. It cannot be
-            # grepped, so a paid blob (an obfuscated artifact,
+            # grepped, so a paid blob (entitlement logic, an obfuscated artifact,
             # a buddhi_pro source carrying a NUL byte) could ride it silently.
             # The free skill ships pure text + .sh/.yml today, so any binary in the
             # artifact is FAIL-CLOSED unless explicitly allowlisted as a benign asset.
@@ -303,6 +337,9 @@ def scan_tree(root: Path) -> list[str]:
             continue
         for hit in scan_paid_and_publish(text):
             problems.append(f"{rel}: {hit}")
+        if _is_package_code(rel):
+            for hit in scan_entitlement(text):
+                problems.append(f"{rel}: {hit}")
     return problems
 
 

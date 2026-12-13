@@ -14,7 +14,9 @@ and the public CI workflows ``.github/workflows/*.{yml,yaml}``) — for:
     identifiers ``review_loop`` / ``dashboard_server`` /
     ``telegram_status_bot`` / ``bot_quota`` / ``oob_resolution`` / ``App1`` /
     ``App2`` / ``Stage-0`` / ``stage0``);
-  * publish-gate strings (author path, owner handle, internal registry).
+  * publish-gate strings (author path, owner handle, internal registry);
+  * entitlement / licence-check LOGIC in the package code (no ``verify_lease`` /
+    ``keygen`` / ``license`` symbol — the free skill never checks a lease).
 
 The rule tables and the scanners live in ``tools/publish_gate.py`` (one
 definition, shared with the authoritative built-artifact gate in
@@ -24,7 +26,9 @@ references the free skill ships — the *signaled* OOB source and the
 — are allowlisted there; the paid App1/App2 cells are not.
 
 NOTE: ``force-push`` is deliberately NOT forbidden — ``merge.py`` legitimately
-documents the free squash-merge as one that "never force-pushes".
+documents the free squash-merge as one that "never force-pushes". The git
+``--force-with-lease`` flag is likewise allowlisted out of the entitlement
+``lease`` scan.
 """
 import sys
 from pathlib import Path
@@ -69,7 +73,8 @@ def test_at_least_the_new_modules_are_scanned():
 # never scans them — historically a blind spot: a private-tree reference in a
 # test comment, a root doc, a hand-drawn SVG's ``<text>``/``<!-- comment -->``,
 # or a workflow ``name:``/``run:`` line sailed through. Scanned with the same
-# paid/publish scanner.
+# paid/publish scanner. The entitlement scan stays package-code-only by design:
+# tests and docs legitimately say "MIT License".
 _REPO = _PKG.parent
 _TESTS = Path(__file__).resolve().parent
 
@@ -198,3 +203,16 @@ def test_allowlist_pins_to_relative_path_not_basename(tmp_path):
     assert "tests/test_wizard.py" not in rels, "exact-path fixture must stay exempted"
     assert "tests/subdir/test_wizard.py" in rels, (
         "a same-basename file at a different path must be scanned, not exempted")
+
+
+# ── No entitlement / licence-check logic anywhere in the free code ─────────────────
+# The free skill performs NO licence/entitlement/lease check. This guard locks that
+# invariant over the package CODE surface (``*.py`` / ``*.sh``); docs legitimately
+# mention "MIT License" and a provider "entitlement", so the scan never runs over them.
+_CODE_FILES = [p for p in _shipped_files() if p.suffix in (".py", ".sh")]
+
+
+@pytest.mark.parametrize("path", _CODE_FILES, ids=lambda p: str(p.name))
+def test_no_entitlement_logic_symbols(path):
+    hits = g.scan_entitlement(path.read_text(encoding="utf-8"))
+    assert hits == [], f"{path.name}: {hits}"

@@ -161,11 +161,23 @@ def test_scanner_defeats_zero_width_and_fullwidth_evasion():
     NFKC + format-char-strip normalization, not an accidental plain-text hit."""
     zwsp, shy = chr(0x200B), chr(0x00AD)  # zero-width space, soft hyphen (category Cf)
     assert g.scan_paid_and_publish(f"wraps b{zwsp}uddhi_pro nicely")          # zero-width in paid namespace
+    assert g.scan_entitlement(f"calls verify{zwsp}_lease()")                  # zero-width in entitlement symbol
     fullwidth_telegram = "".join(chr(ord(c) - 0x20 + 0xFF00) for c in "telegram")
     assert g.scan_paid_and_publish(f"{fullwidth_telegram} push")             # fullwidth latin → NFKC ascii
     assert g.scan_paid_and_publish(f"/Users/man{shy}asvi/Scripts")           # soft hyphen in author path
     # Sanity: plain legit ASCII is unaffected (no false positive from NFKC).
     assert g.scan_paid_and_publish("from buddhi_review.backends import launch_review_loop") == []
+
+
+def test_entitlement_scanner_catches_logic_not_docs():
+    assert g.scan_entitlement("verify_lease(machine)")
+    assert g.scan_entitlement("import keygen")
+    assert g.scan_entitlement("renew the lease before it expires")
+    assert g.scan_entitlement("ed25519 signature check")
+    # Legit: the git --force-with-lease flag (FREE-2 hook) and the MIT licence naming.
+    assert g.scan_entitlement("git push --force-with-lease origin x") == []
+    assert g.scan_entitlement("License :: OSI Approved :: MIT License") == []
+    assert g.scan_entitlement("This package is mit-licensed.") == []
 
 
 def test_secret_token_shape_is_caught_and_redacted():
@@ -236,6 +248,25 @@ def test_binary_or_nul_file_fails_closed(tmp_path):
     blob.write_bytes(b"\x00from buddhi_pro import verify_lease\x00")
     problems = g.scan_tree(root)
     assert any("assets_blob.dat" in p and "binary/undecodable" in p for p in problems)
+
+
+def test_entitlement_scan_is_code_only(tmp_path):
+    """The entitlement-logic scan runs over package CODE, never docs: a README
+    that mentions a provider 'entitlement' or the MIT 'License' is legitimate,
+    while a check symbol in any package ``.py`` / ``.sh`` fails the tree scan."""
+    root = tmp_path / "pkg"
+    (root / "buddhi_review").mkdir(parents=True)
+    (root / "buddhi_review" / "m.py").write_text("# pure logic\n")
+    (root / "README.md").write_text(
+        "## License\nMIT.\n\nGemini Code Assist entitlement (free tier).\n"
+    )
+    assert g.scan_tree(root) == [], "README licence/entitlement prose wrongly flagged"
+    (root / "buddhi_review" / "gate.py").write_text("verify_lease(machine)\n")
+    (root / "buddhi_review" / "gate.sh").write_text("keygen validate\n")
+    problems = g.scan_tree(root)
+    assert any("buddhi_review/gate.py" in p and "verify_lease" in p for p in problems)
+    assert any("buddhi_review/gate.sh" in p and "keygen" in p for p in problems)
+    assert not any("README.md" in p for p in problems)
 
 
 # ── Publish boundary: only public/ ships; above-public is the wall ──────────────
