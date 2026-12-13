@@ -678,21 +678,27 @@ def scan_tree(root: Path, rules: Matcher | None = None,
     (a segment that matches a rule is a digest marker), the line and column, and the
     rule's number in :func:`rule_table`: ``<path>:<line>:<column>: rule <n>``. A path
     whose own name matches a rule is a finding too (``<path>: path name matches rule
-    <n>``), whatever the file holds. The text of a file is never part of a finding.
+    <n>``), whatever the file holds, and so is the name of an empty directory or of a
+    file under the skipped scaffolding. The text of a file is never part of a finding.
     """
     problems: list[str] = []
     number = {key: n for n, key in enumerate(rule_table(rules, entitlement_rules), 1)}
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
+        if path.is_dir() and not path.is_symlink() and any(path.iterdir()):
+            continue  # a directory that holds entries is named by each of their paths
         rel = path.relative_to(root)
-        if _is_scaffolding(rel):
-            continue  # the gate's own scaffolding enumerates the vocabulary by design
         code = _is_package_code(rel)
         shown = _safe_path(rel, rules, entitlement_rules)
+        # Every archive member's name is checked FIRST, before any skip below: an empty
+        # directory entry (no file to scan) and a file under the scaffolding (whose text
+        # is skipped) are still named by a path, and the path is what ships.
         for key in _name_keys(rel.as_posix(), rules, entitlement_rules, words=False):
             if code or key[0] != "check":
                 problems.append(f"{shown}: path name matches rule {number[key]}")
+        if not path.is_file():
+            continue  # an empty directory (or a link to nothing): only its name can be a leak
+        if _is_scaffolding(rel):
+            continue  # the gate's own scaffolding enumerates the vocabulary by design
         text = _read_text(path)
         if text is None:
             # Binary / NUL-containing / undecodable shipped file. It cannot be

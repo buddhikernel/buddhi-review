@@ -8,8 +8,10 @@ fail-closed gate (``.github/workflows/ci.yml``); this suite is the fast
 in-process mirror plus the unit coverage of every scanner branch.
 """
 import hashlib
+import io
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -686,6 +688,54 @@ def test_a_restricted_binary_file_name_is_rejected_as_well_as_the_binary(tmp_pat
     assert [p.rsplit(": ", 1)[1] for p in problems] == [
         f"path name matches rule {_number('zqsyn_ns')}",
         "binary/undecodable file shipped (cannot scan for leaks)"]
+
+
+def _forced_member_name(entry, monkeypatch):
+    """A name of the shipped entry's length, and the rule number the guard reports for it
+    (``_force_digest``: the real table entry and the real scanner run, no term is written)."""
+    mode, length, digest = entry.split(":")
+    _force_digest(monkeypatch, int(length), digest)
+    return probe(mode, int(length)), g.rule_table().index(("restricted", digest)) + 1
+
+
+@pytest.mark.parametrize("entry", sorted(_NAMESPACE_ENTRIES))
+def test_a_restricted_name_on_an_empty_directory_entry_of_a_wheel_is_rejected(entry, tmp_path, monkeypatch):
+    """An archive member that is only a directory entry holds no file to scan, so only its
+    name can be what is found: the unpacked wheel must still be rejected for it."""
+    name, n = _forced_member_name(entry, monkeypatch)
+    wheel = tmp_path / "pkg-0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as zf:
+        zf.writestr(f"{name}/", b"")
+    tree = g.unpack_wheel(wheel, tmp_path / "unpacked")
+    assert [p.name for p in tree.iterdir()] == [name] and not any((tree / name).iterdir()), \
+        "the premise: the archive's only member is an empty directory"
+    problems = g.scan_tree(tree)
+    assert len(problems) == 1 and problems[0].endswith(f": path name matches rule {n}"), problems
+    assert name not in problems[0], "the finding never prints the name"
+
+
+@pytest.mark.parametrize("scaffold", sorted(g._SCAFFOLDING_TOP))
+@pytest.mark.parametrize("entry", sorted(_NAMESPACE_ENTRIES))
+def test_a_restricted_file_name_under_skipped_scaffolding_is_rejected(entry, scaffold, tmp_path, monkeypatch):
+    """The scan skips the text of tests/ and tools/ (they spell the vocabulary by design),
+    but a file that ships there under a restricted NAME is still a leak: its name is
+    checked before the skip, and the file's contents are still not read."""
+    name, n = _forced_member_name(entry, monkeypatch)
+    sdist = tmp_path / "pkg-0.tar.gz"
+    with tarfile.open(sdist, "w:gz") as tar:
+        for member, body in (("pkg-0", None), (f"pkg-0/{scaffold}", None), (f"pkg-0/{scaffold}/{name}.txt", b"x\n")):
+            info = tarfile.TarInfo(member)
+            if body is None:
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                tar.addfile(info)
+            else:
+                info.size = len(body)
+                tar.addfile(info, io.BytesIO(body))
+    tree = g.unpack_sdist(sdist, tmp_path / "unpacked")
+    problems = g.scan_tree(tree)
+    assert len(problems) == 1 and problems[0].endswith(f": path name matches rule {n}"), problems
+    assert name not in problems[0], "the finding never prints the name"
 
 
 # ── Publish boundary: only public/ ships; above-public is the wall ──────────────
