@@ -3,27 +3,23 @@
 The free skill's source AND its shipped docs must describe ONLY free behavior.
 This scans the package source tree (``buddhi_review/**`` — every ``*.py``,
 ``skills/**/*.{md,yml}`` and ``*.sh``) — PLUS the public-repo-only surface the
-artifact gate never sees (``tests/**/*.py``, ``tests/**/*.md``, the root-level
-``*.md``, ``docs/**/*.md``, the hand-authored README chart ``docs/**/*.svg``,
-and the public CI workflows ``.github/workflows/*.{yml,yaml}``) — for:
+artifact gate never sees (``tests/**/*.py``, ``tests/**/*.md``, ``tools/**/*.py``,
+the root-level ``*.md``, ``docs/**/*.md``, the hand-authored README chart
+``docs/**/*.svg``, and the public CI workflows ``.github/workflows/*.{yml,yaml}``) — for:
 
-  * paid PRODUCT / INTERNAL names and paid IDENTIFIER names that have no
-    legitimate free use (Telegram, Autopilot, Cockpit, self-heal, the paid
-    auto-rebase mechanism framed as a free limitation, the private reference
-    tree's internal label ``mono``, and the paid module / reserved-cell
-    identifiers ``review_loop`` / ``dashboard_server`` /
-    ``telegram_status_bot`` / ``bot_quota`` / ``oob_resolution`` / ``App1`` /
-    ``App2`` / ``Stage-0`` / ``stage0``);
-  * publish-gate strings (author path, owner handle, internal registry);
-  * entitlement / licence-check LOGIC in the package code (no ``verify_lease`` /
-    ``keygen`` / ``license`` symbol — the free skill never checks a lease).
+  * restricted product / internal names and identifier names that have no
+    legitimate free use, and publish-gate strings (author path, owner handle,
+    internal registry). The vocabulary itself is held only as SHA-256 digests in
+    ``tools/publish_gate.py``; no file in this repository spells it, and this
+    guard fails if one does;
+  * entitlement / licence-check LOGIC in the package code (no lease or licence
+    check symbol — the free skill never checks a lease).
 
 The rule tables and the scanners live in ``tools/publish_gate.py`` (one
 definition, shared with the authoritative built-artifact gate in
 ``tests/test_publish_gate.py``). The legitimate Apache-2.0 kernel-seam
 references the free skill ships — the *signaled* OOB source and the
-*pass-through* Stage-0 conditioning verb (incl. ``buddhi.stage0.conditioning``)
-— are allowlisted there; the paid App1/App2 cells are not.
+*pass-through* conditioning verb — are allowlisted there.
 
 NOTE: ``force-push`` is deliberately NOT forbidden — ``merge.py`` legitimately
 documents the free squash-merge as one that "never force-pushes". The git
@@ -40,11 +36,6 @@ sys.path.insert(0, str(_PKG.parent / "tools"))
 
 import publish_gate as g  # noqa: E402
 
-# Re-exported for sibling guards (tests/test_verdict_parity.py asserts its JSON
-# fixture publish-clean list stays a superset of these).
-_FORBIDDEN = g.FORBIDDEN_TERMS
-_PUBLISH_GATE = g.PUBLISH_GATE_TERMS
-
 
 def _shipped_files():
     files = list(_PKG.rglob("*.py"))
@@ -55,8 +46,8 @@ def _shipped_files():
 
 
 @pytest.mark.parametrize("path", _shipped_files(), ids=lambda p: str(p.name))
-def test_no_paid_or_private_surface(path):
-    hits = g.scan_paid_and_publish(path.read_text(encoding="utf-8"))
+def test_no_restricted_or_private_surface(path):
+    hits = g.scan_restricted(path.read_text(encoding="utf-8"))
     assert hits == [], f"{path.name}: {hits}"
 
 
@@ -73,31 +64,20 @@ def test_at_least_the_new_modules_are_scanned():
 # never scans them — historically a blind spot: a private-tree reference in a
 # test comment, a root doc, a hand-drawn SVG's ``<text>``/``<!-- comment -->``,
 # or a workflow ``name:``/``run:`` line sailed through. Scanned with the same
-# paid/publish scanner. The entitlement scan stays package-code-only by design:
+# restricted-name/publish scanner. The entitlement scan stays package-code-only by design:
 # tests and docs legitimately say "MIT License".
 _REPO = _PKG.parent
 _TESTS = Path(__file__).resolve().parent
 
-# Files that enumerate the forbidden vocabulary BY DESIGN — scanner fixtures and
-# negative assertions (``assert "manasvi" not in text``). This is the same
-# scaffolding carve-out the artifact gate applies to tests/ + tools/ wholesale,
-# but per-file, so every OTHER file stays scanned and a NEW file is scanned by
-# default. Entries are REPO-RELATIVE POSIX paths (not bare basenames), so the
-# exemption pins to the exact fixture: a future same-named file at a different
-# path (e.g. ``tests/subdir/test_wizard.py``) is still scanned. Every entry must
-# actually trip the scanner (honesty guard below): a scan-clean or renamed entry
-# must be removed, so the allowlist can never quietly exempt an ordinary file.
-_VOCAB_SCAFFOLDING = frozenset({
-    "tests/test_oss_purity.py",              # this guard: docstring + re-exported tables
-    "tests/test_publish_gate.py",            # scanner unit fixtures spell the vocabulary
-    "tests/test_verdict_parity.py",          # fixture guard mirrors the tables (superset)
-    "tests/test_claude_workflow_parity.py",  # asserts author/handle absent from the workflow
-    "tests/test_open_pr.py",                 # asserts the paid rebase notice never prints
-    "tests/test_escalation_triggers.py",     # asserts no autonomy-dial vocabulary leaks in
-    "tests/test_notifier_transparency.py",   # asserts a paid channel value coerces to console
-    "tests/test_shell_env.py",               # asserts paid env keys never reach the env
-    "tests/test_wizard.py",                  # asserts wizard output ships no paid name
-})
+# Files that may spell the restricted vocabulary BY DESIGN. Empty: the vocabulary
+# is held only as digests (tools/publish_gate.py) and the tests use synthetic
+# tokens, so every file is scanned. The mechanism stays so a deliberate, reviewed
+# exception can be added: entries are REPO-RELATIVE POSIX paths (not bare
+# basenames), so an exemption pins to the exact file — a same-named file at
+# another path is still scanned. Every entry must actually trip the scanner
+# (honesty guard below): a scan-clean or renamed entry must be removed, so the
+# allowlist can never quietly exempt an ordinary file.
+_VOCAB_SCAFFOLDING: frozenset = frozenset()
 
 
 def _collect_public_repo_files(repo_root: Path, tests_dir: Path):
@@ -114,9 +94,11 @@ def _collect_public_repo_files(repo_root: Path, tests_dir: Path):
     candidates += (repo_root / ".github" / "workflows").glob("*.yaml")
     # The Claude Code plugin manifest + its bootstrap scripts ship in the public
     # marketplace plugin (FREE-6) but never in the wheel/sdist, so — like the
-    # docs/workflows above — only this guard scans them for a paid/private leak.
+    # docs/workflows above — only this guard scans them for a restricted/private leak.
     candidates += (repo_root / ".claude-plugin").glob("*.json")
     candidates += (repo_root / "scripts").glob("*.py")
+    # The publish gate itself: it must hold digests only, never the vocabulary.
+    candidates += (repo_root / "tools").rglob("*.py")
     return sorted(
         p for p in candidates
         if p.relative_to(repo_root).as_posix() not in _VOCAB_SCAFFOLDING
@@ -129,12 +111,12 @@ def _public_repo_files():
 
 @pytest.mark.parametrize("path", _public_repo_files(),
                          ids=lambda p: str(p.relative_to(_REPO)))
-def test_no_paid_or_private_surface_in_tests_and_docs(path):
+def test_no_restricted_or_private_surface_in_tests_and_docs(path):
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         pytest.fail(f"{path.relative_to(_REPO)}: not valid UTF-8")
-    hits = g.scan_paid_and_publish(text)
+    hits = g.scan_restricted(text)
     assert hits == [], f"{path.relative_to(_REPO)}: {hits}"
 
 
@@ -154,18 +136,48 @@ def test_public_repo_surface_is_actually_covered():
     assert any(p.name == "plugin.json" for p in files), "plugin manifest not scanned"
     assert any(p.parent.name == "scripts" and p.suffix == ".py"
                for p in files), "plugin bootstrap scripts not scanned"
+    assert "publish_gate.py" in names, "the publish gate itself is not scanned"
 
 
-@pytest.mark.parametrize("rel", sorted(_VOCAB_SCAFFOLDING))
-def test_vocab_scaffolding_allowlist_is_honest(rel):
-    path = _REPO / rel
-    assert path.exists(), (
-        f"stale _VOCAB_SCAFFOLDING entry '{rel}' — the file is gone or renamed; "
-        f"remove (or update) the entry")
-    hits = g.scan_paid_and_publish(path.read_text(encoding="utf-8"))
-    assert hits != [], (
-        f"'{rel}' is scan-clean — it no longer earns its exemption; remove it "
-        f"from _VOCAB_SCAFFOLDING so it is scanned like every other file")
+def _allowlist_problems(repo_root: Path, entries) -> list:
+    """Honesty check for the exemption list: every entry must name an existing file
+    that actually trips the scanner."""
+    problems = []
+    for rel in sorted(entries):
+        path = repo_root / rel
+        if not path.exists():
+            problems.append(f"stale _VOCAB_SCAFFOLDING entry '{rel}' — the file is gone "
+                            f"or renamed; remove (or update) the entry")
+            continue
+        if g.scan_restricted(path.read_text(encoding="utf-8")) == []:
+            problems.append(f"'{rel}' is scan-clean — it no longer earns its exemption; "
+                            f"remove it from _VOCAB_SCAFFOLDING so it is scanned like "
+                            f"every other file")
+    return problems
+
+
+def test_vocab_scaffolding_allowlist_is_honest():
+    assert _allowlist_problems(_REPO, _VOCAB_SCAFFOLDING) == []
+
+
+def test_allowlist_honesty_check_catches_each_kind_of_bad_entry(tmp_path, monkeypatch):
+    """Self-test with synthetic content: a missing file and a scan-clean file are
+    reported, and a file that trips the scanner earns its exemption."""
+    monkeypatch.setattr(g, "_RULES", _SYN)
+    _write(tmp_path / "tests" / "clean.py", "x = 1\n")
+    _write(tmp_path / "tests" / "vocab.py", "y = 'zqsyn_ns'\n")
+    problems = _allowlist_problems(
+        tmp_path, {"tests/missing.py", "tests/clean.py", "tests/vocab.py"})
+    assert len(problems) == 2
+    assert any("stale" in p and "tests/missing.py" in p for p in problems)
+    assert any("scan-clean" in p and "tests/clean.py" in p for p in problems)
+    assert _allowlist_problems(tmp_path, {"tests/vocab.py"}) == []
+
+
+def test_no_file_is_exempt_from_the_vocabulary_scan():
+    """No file needs an exemption today: the allowlist stays empty unless a
+    reviewed exception is added together with its reason."""
+    assert _VOCAB_SCAFFOLDING == frozenset()
 
 
 # ── Self-tests for the widened enumeration + relative-path exemption ─────────────
@@ -175,33 +187,39 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+# Synthetic vocabulary for the mechanism self-tests (the real one is digests only).
+_SYN = g.Matcher.from_terms(substr=("zqsyn_ns", "zqsyn-feature"))
+
+
 def test_svg_and_workflow_surfaces_are_scanned(tmp_path):
     """A planted forbidden word in a docs SVG and a public workflow YAML is picked
     up by the enumeration and caught by the scanner — these ship in the public
     repo but never in the wheel, so only this guard covers them."""
     svg = _write(tmp_path / "docs" / "assets" / "x.svg",
                  '<svg xmlns="http://www.w3.org/2000/svg">'
-                 '<!-- Autopilot --><text>chart</text></svg>')
+                 '<!-- zqsyn-feature --><text>chart</text></svg>')
     wf = _write(tmp_path / ".github" / "workflows" / "leak.yml",
-                "name: ci\njobs:\n  t:\n    steps:\n      - run: echo bot_quota\n")
+                "name: ci\njobs:\n  t:\n    steps:\n      - run: echo zqsyn_ns\n")
     collected = _collect_public_repo_files(tmp_path, tmp_path / "tests")
     rels = {p.relative_to(tmp_path).as_posix() for p in collected}
     assert "docs/assets/x.svg" in rels, "docs SVG not enumerated"
     assert ".github/workflows/leak.yml" in rels, "workflow YAML not enumerated"
-    assert g.scan_paid_and_publish(svg.read_text(encoding="utf-8")), "SVG leak not caught"
-    assert g.scan_paid_and_publish(wf.read_text(encoding="utf-8")), "workflow leak not caught"
+    assert g.scan_restricted(svg.read_text(encoding="utf-8"), _SYN), "SVG leak not caught"
+    assert g.scan_restricted(wf.read_text(encoding="utf-8"), _SYN), "workflow leak not caught"
 
 
-def test_allowlist_pins_to_relative_path_not_basename(tmp_path):
-    """The fixture exemption pins to the exact repo-relative path: a file sharing
-    an allowlisted BASENAME at a different path is NOT exempted (it is scanned)."""
+def test_allowlist_pins_to_relative_path_not_basename(tmp_path, monkeypatch):
+    """The exemption pins to the exact repo-relative path: a file sharing an
+    allowlisted BASENAME at a different path is NOT exempted (it is scanned)."""
+    monkeypatch.setattr(sys.modules[__name__], "_VOCAB_SCAFFOLDING",
+                        frozenset({"tests/test_example.py"}))
     tests = tmp_path / "tests"
-    _write(tests / "test_wizard.py", "x = 1\n")             # allowlisted exact path
-    _write(tests / "subdir" / "test_wizard.py", "x = 1\n")  # same basename, other path
+    _write(tests / "test_example.py", "x = 1\n")             # allowlisted exact path
+    _write(tests / "subdir" / "test_example.py", "x = 1\n")  # same basename, other path
     rels = {p.relative_to(tmp_path).as_posix()
             for p in _collect_public_repo_files(tmp_path, tests)}
-    assert "tests/test_wizard.py" not in rels, "exact-path fixture must stay exempted"
-    assert "tests/subdir/test_wizard.py" in rels, (
+    assert "tests/test_example.py" not in rels, "exact-path exemption must hold"
+    assert "tests/subdir/test_example.py" in rels, (
         "a same-basename file at a different path must be scanned, not exempted")
 
 

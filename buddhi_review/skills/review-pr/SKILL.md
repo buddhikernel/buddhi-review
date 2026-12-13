@@ -316,8 +316,8 @@ git -C "$TARGET_CWD" branch --show-current
 
 Step 2 has established `PR_CHECKED_OUT == true` (it stops otherwise), so the PR's branch is the
 one checked out in `TARGET_CWD`. Confirm it is based on the latest base before the loop starts.
-Resolve the base from the PR itself, then ask the engine — this verb is strictly read-only on
-every tier and never mutates your tree:
+Resolve the base from the PR itself, then ask the engine — this verb is strictly read-only and
+never mutates your tree:
 
 ```bash
 BASE_BRANCH=$(gh pr view "$PR_NUMBER" --repo "$OWNER_REPO" --json baseRefName -q .baseRefName)
@@ -328,7 +328,7 @@ Parse the JSON object on stdout and act on `status`:
 
 - **`up-to-date`** — launch (Step 3).
 - **`clean`**, **`conflicts`**, or **`dirty`** with `behind > 0` — hand the action to the
-  engine. This verb is tier-aware: an engine that carries the rebase capability performs the
+  engine. This verb depends on the engine: one that carries the rebase capability performs the
   rebase (updating the PR branch with a lease-protected push, since it is already pushed); an
   engine without it prints the manual steps and declines to touch your tree.
 

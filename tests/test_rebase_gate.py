@@ -221,9 +221,9 @@ def test_free_path_does_not_mutate_tree(repo):
         "rebase_check must not mutate the index"
 
 
-# ── 7. Capability hook — fake paid backend ────────────────────────────────────
+# ── 7. Capability hook — fake backend that can rebase ─────────────────────────
 
-class _FakePaidBackend:
+class _FakeRebasingBackend:
     """Simulates a backend that exposes ``run_rebase``."""
     def __init__(self, status="rebased"):
         self._status = status
@@ -241,7 +241,7 @@ class _FakePaidBackend:
 
 
 class _FreeBackendNoRebase:
-    """A backend that does NOT expose ``run_rebase`` (free tier)."""
+    """A backend that does NOT expose ``run_rebase`` (the built-in engine)."""
     name = "free-no-rebase"
     priority = 0
 
@@ -252,9 +252,9 @@ class _FreeBackendNoRebase:
         return 0
 
 
-def test_check_verb_never_delegates_even_with_paid_backend(repo):
+def test_check_verb_never_delegates_even_with_rebasing_backend(repo):
     """rebase-check has no capability hook: it stays read-only-check even when
-    a paid backend with run_rebase is active. (The hook lives on the
+    a backend with run_rebase is active. (The hook lives on the
     separate ``rebase`` action verb, run_rebase_verb, not on the check verb.)"""
     sig = inspect.signature(rebase_gate.run_check_verb)
     assert "backend" not in sig.parameters
@@ -270,7 +270,7 @@ def test_check_verb_never_delegates_even_with_paid_backend(repo):
 def test_capability_hook_delegates_when_backend_has_run_rebase(repo):
     """When the active backend exposes run_rebase, run_rebase_verb delegates to it."""
     _advance_base(repo)
-    backend = _FakePaidBackend(status="rebased")
+    backend = _FakeRebasingBackend(status="rebased")
     out = io.StringIO()
 
     rc = rebase_gate.run_rebase_verb(str(repo), "main", backend=backend,
@@ -286,9 +286,9 @@ def test_capability_hook_delegates_when_backend_has_run_rebase(repo):
 
 def test_capability_hook_forwards_base_remote_override(repo):
     """A fork checkout's explicit --repo/--remote override must reach the
-    paid backend's run_rebase, not just the free-fallback rebase_check path —
-    otherwise a paid rebase could target the stale fork remote/base."""
-    backend = _FakePaidBackend(status="rebased")
+    backend's run_rebase, not just the built-in rebase_check path —
+    otherwise a backend rebase could target the stale fork remote/base."""
+    backend = _FakeRebasingBackend(status="rebased")
     out = io.StringIO()
 
     rc = rebase_gate.run_rebase_verb(str(repo), "main", backend=backend,

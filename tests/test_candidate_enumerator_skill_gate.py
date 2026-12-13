@@ -5,15 +5,26 @@ wiring between the two: both skills must shell out to the enumerator, pass the t
 auto-select flags, and handle EVERY ``present.mode`` the engine can emit — a mode the
 skill does not handle is a checkout the user silently loses.
 
-The gate is tier-neutral by construction: the engine decides whether to ask, so a user
+The gate is backend-neutral by construction: the engine decides whether to ask, so a user
 with one candidate is never prompted and a user with several is never railroaded into
-the wrong checkout. No tier vocabulary may appear in the gate text.
+the wrong checkout. No plan-comparison vocabulary may appear in the gate text.
 """
 from pathlib import Path
 
 import pytest
 
 from buddhi_review import worktree_target as wt
+from digest_words import found
+
+# Plan-comparison words the gate text must never carry (digests, not words).
+_COMPARISON_DIGESTS = (
+    "07ed400759a0f606a8b5bfa84712aabe7d1b1c45cb6536c8a5727446b6647b84",
+    "268ad70eb5bc4737a2ae28162cbca30118cc94520e49ef1ac5f72c85d3f2caa9",
+    "8178ac72b28d77fcb851fcd301583182bd05d9663ed2ec8131e60f057c2795f7",
+    "cc1d3b0234846714b0aeda6cc34b057b4305bb83dd447fb88f816efeb59a4e96",
+    "7fef9479c8bc5a3c86891cb82969cbf2ffc73c7350366c82286345d8292eebf5",
+    "f2969201caf1338bd214f86784940b98b1b6b65794c217791acca1a58960b2a0",
+)
 
 _SKILLS_DIR = Path(__file__).resolve().parent.parent / "buddhi_review" / "skills"
 _SKILLS = ("open-pr", "review-pr")
@@ -146,7 +157,7 @@ def test_review_pr_flags_a_pr_that_is_not_checked_out_anywhere():
     assert "not checked out in any worktree" in gate
 
 
-# ── (e) the rules list the new gate; it stays tier-neutral ───────────────────
+# ── (e) the rules list the new gate; it stays backend-neutral ───────────────────
 def test_open_pr_rules_name_the_target_selection_gate():
     rules = _text("open-pr").split("## Arguments")[0]
     assert "target-selection" in rules
@@ -159,8 +170,8 @@ def test_review_pr_rules_name_the_pr_selection_gate():
 
 
 @pytest.mark.parametrize("skill", _SKILLS)
-def test_gate_carries_no_tier_vocabulary(skill):
-    """The skill is a tier-neutral instruction sheet — the ENGINE decides the ask."""
-    gate = _gate(skill).lower()
-    for token in ("pro", "paid", "licence", "license", "upgrade", "free tier"):
-        assert f" {token} " not in gate, f"{skill}: tier vocabulary {token!r} in the gate"
+def test_gate_carries_no_plan_comparison_vocabulary(skill):
+    """The skill is a backend-neutral instruction sheet — the ENGINE decides the ask.
+    The words rejected here are held as SHA-256 digests (tests/digest_words.py)."""
+    gate = _gate(skill)
+    assert found(gate, _COMPARISON_DIGESTS) == [], f"{skill}: plan-comparison vocabulary in the gate"

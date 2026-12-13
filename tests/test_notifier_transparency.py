@@ -1,9 +1,21 @@
 """Console notifier round-trip, the ⚙ [auto] transparency contract, and config."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 from buddhi_review import config, tmp_paths
 from buddhi_review.notifier import Ask, ConsoleNotifier
 from buddhi_review.transparency import automation_notice
+from digest_words import force_window_digest, probe
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import publish_gate as g  # noqa: E402
+
+# The channel value an older hand-edited config could still carry, for a channel this
+# package no longer ships. A public file cannot spell it, so it is held as the publish
+# gate's table entry for it (mode, length, SHA-256 of the lowercase value).
+_HISTORICAL_CHANNEL = "substr:8:3f40462915a3e6026a4d790127b95ded4d870f6ab18d9af2fcbc454168255237"
 
 
 def test_console_answer_file_round_trip(tmp_path, monkeypatch):
@@ -38,9 +50,20 @@ def test_answer_file_carries_repo_and_pr_when_known(tmp_path, monkeypatch):
     assert not f.exists()
 
 
-def test_console_is_the_only_free_channel():
+def test_console_is_the_only_free_channel(monkeypatch):
     assert ConsoleNotifier().name == "console"
-    assert config.notifier_channel({"notifications": "telegram"}) == "console"  # any non-console channel falls back to console
+    # Any non-console channel value falls back to console.
+    assert config.notifier_channel({"notifications": "carrier-pigeon"}) == "console"
+    # So does the historical value an older config could carry: the guard's own table
+    # entry for it is forced onto a text of its length (tests/digest_words.py), so the
+    # test reads that text as the historical value without spelling it.
+    mode, length, digest = _HISTORICAL_CHANNEL.split(":")
+    force_window_digest(monkeypatch, g, int(length), digest)
+    value = probe(mode, int(length))
+    assert g.scan_restricted(value) == [f"restricted term (sha256:{digest[:12]})"]
+    assert config.notifier_channel({"notifications": value}) == "console"
+    assert config.notifier_channel({"notifications": value.upper()}) == "console"
+    assert config.notifier_channel({"notifications": [value]}) == "console"
 
 
 def test_automation_notice_format_and_greppable(capsys):

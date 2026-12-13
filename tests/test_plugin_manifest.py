@@ -5,7 +5,7 @@ manifest's shape against the live schema's requirements — a valid, immutable
 ``name``, an explicit ``version`` that ``/plugin update`` keys on, the metadata a
 marketplace listing needs, and a ``skills`` path that actually resolves to the two
 shipped skills — plus keeps the manifest and its bootstrap scripts publish-clean
-(no paid/private surface). See ``buddhi_review/git_guardrail_hook.py`` and
+(no restricted/private surface). See ``buddhi_review/git_guardrail_hook.py`` and
 ``scripts/`` for the hook wiring.
 """
 import json
@@ -116,7 +116,7 @@ def _plugin_surface_files():
 @pytest.mark.parametrize("path", _plugin_surface_files(),
                          ids=lambda p: str(p.relative_to(_REPO)))
 def test_plugin_files_are_publish_clean(path):
-    """The plugin manifest and its bootstrap scripts carry no paid/private surface
-    (paid product names, the author path / owner handle, the company handle)."""
-    hits = g.scan_paid_and_publish(path.read_text(encoding="utf-8"))
+    """The plugin manifest and its bootstrap scripts carry no restricted/private surface
+    (restricted product names, the author path / owner handle, the company handle)."""
+    hits = g.scan_restricted(path.read_text(encoding="utf-8"))
     assert hits == [], f"{path.relative_to(_REPO)}: {hits}"

@@ -5,12 +5,40 @@ injected seams so the suite is network-free and opens no real PR.
 """
 import io
 import subprocess
+import sys
 import types
 from pathlib import Path
 
 import pytest
 
 from buddhi_review import backends, open_pr
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import publish_gate as g  # noqa: E402
+
+
+def _restricted_in_output(text, tmp_path, scan=None):
+    """Restricted-name hits (plain substring, no word boundaries) in CLI output or
+    argv text. Only the test's own temp directory is removed first (its path
+    legitimately carries the account name); every other path stays scanned, so a
+    restricted word in a branch or path name such as ``feature/<word>`` is caught."""
+    for p in {str(tmp_path), str(tmp_path.resolve())}:
+        text = text.replace(p, "<tmp>")
+    return (scan or g.scan_strict)(text)
+
+
+def test_output_scan_removes_only_the_temp_dir(tmp_path):
+    """The helper must not hide slash-containing text: a restricted word after a
+    ``/`` is still found, while the temp-dir prefix is dropped."""
+    # The synthetic restricted word is this test's own temp-dir name, so the temp
+    # path itself would be flagged unless the helper strips it; a second word proves
+    # that text after a slash is still scanned.
+    syn = g.Matcher.from_terms(substr=(tmp_path.name, "zqsyn-ns"))
+    scan = lambda t: g.scan_restricted(t, syn)  # noqa: E731
+    assert scan(f"cwd {tmp_path}/work"), "unstripped, the temp path carries the word"
+    assert _restricted_in_output(f"cwd {tmp_path}/work", tmp_path, scan) == []
+    assert _restricted_in_output(f"pushed feature/zqsyn-ns to {tmp_path}/x", tmp_path, scan)
+    assert _restricted_in_output(f"cwd {tmp_path}/work/zqsyn-ns", tmp_path, scan)
 
 
 # ── git temp-repo helpers ──────────────────────────────────────────────────────────
@@ -202,9 +230,9 @@ def test_behind_base_emits_notice_never_rebases(tmp_path):
     # The ⚙ [auto] transparency line goes to STDOUT (§3.6), not stderr.
     assert "[auto] rebase gate" in out
     assert "behind origin/main" in out
-    # OSS purity: the notice cites the concrete action, never "free does not auto-rebase".
-    assert "auto-rebase" not in (out + err)
-    # Never auto-rebases: the local branch tip is byte-for-byte unchanged.
+    # OSS purity: the notice cites the concrete action and names no restricted mechanism.
+    assert _restricted_in_output(out + err, tmp_path) == []
+    # Never rebases automatically: the local branch tip is byte-for-byte unchanged.
     tip_after = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"],
                                capture_output=True, text=True).stdout.strip()
     assert tip_after == tip_before
@@ -213,7 +241,7 @@ def test_behind_base_emits_notice_never_rebases(tmp_path):
     assert launched and launched[0][0] == "7"
 
 
-def test_no_implementer_session_or_keep_open_notice(tmp_path):
+def test_no_restricted_flag_or_notice_in_gh_calls_or_output(tmp_path):
     work, _ = _init_repo_with_remote(tmp_path)
     _git(work, "checkout", "-b", "feat/z")
     (work / "f.txt").write_text("x\n", encoding="utf-8")
@@ -222,16 +250,18 @@ def test_no_implementer_session_or_keep_open_notice(tmp_path):
     run, launch, calls, launched = _seam()
     rc, out, err = _run_actuate(work, run, launch)
     assert rc == 0
-    # Free never passes --implementer-session to gh, and never prints the paid notice.
+    # Free never passes a restricted flag to gh, and never prints a restricted notice.
     for c in calls:
-        assert "--implementer-session" not in c
-    assert "keep this session open" not in (out + err).lower()
+        assert _restricted_in_output(" ".join(str(a) for a in c), tmp_path) == []
+    assert _restricted_in_output(out + err, tmp_path) == []
 
 
-def test_source_has_no_paid_consult_markers():
+def test_source_has_no_restricted_consult_markers():
     text = Path(open_pr.__file__).read_text(encoding="utf-8")
-    assert "--implementer-session" not in text
-    assert "keep this session open" not in text.lower()
+    # The free launcher's own name legitimately contains a restricted stem as a
+    # substring; take that one identifier out before the plain-substring scan.
+    text = text.replace("launch_review_loop", "launch_loop")
+    assert g.scan_strict(text) == []
 
 
 # ── Path C remote-infra cases (1 / 2 / 3) ──────────────────────────────────────────

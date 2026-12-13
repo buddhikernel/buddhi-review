@@ -157,7 +157,7 @@ for **every** subsequent step.
 new branch must be created.
 
 **PR title — plan-ID prefix.** If the **branch name encodes a plan id** (e.g.
-`feat/pro-9-…` → `PRO-9`), the title MUST carry that id right after the
+`feat/abc-12-…` → `ABC-12`), the title MUST carry that id right after the
 conventional-commit prefix: `<type>(<scope>): <PLAN-ID> — <summary>`. A branch with no
 plan id uses a normal conventional-commit title with no id.
 
@@ -288,7 +288,7 @@ entirely** and go to Step 3: the actuator fetches `origin` and cuts the new bran
 the freshly-fetched base itself, so there is nothing to rebase and nothing to ask.
 
 On a feature branch, ask the engine for the rebase status — this verb is strictly
-read-only on every tier and never mutates your tree:
+read-only and never mutates your tree:
 
 ```bash
 PYTHONPATH="${CLAUDE_PLUGIN_DATA}/site:$PYTHONPATH" python3 -m buddhi_review rebase-check --cwd "$TARGET_CWD" --base "$BASE_BRANCH" --repo "$OWNER_REPO"
@@ -325,7 +325,7 @@ Parse the JSON object on stdout and act on `status`:
 - **`dirty`** with `behind == 0` — uncommitted work, nothing to rebase onto. Proceed to
   Step 3; the actuator commits it.
 - **`clean`**, **`conflicts`**, or **`dirty`** with `behind > 0` — hand the action to the
-  engine. This verb is tier-aware: an engine that carries the rebase capability performs
+  engine. This verb depends on the engine: one that carries the rebase capability performs
   the rebase (updating the remote branch with a lease-protected push); an engine without it
   prints the manual steps and declines to touch your tree.
 

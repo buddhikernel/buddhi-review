@@ -80,16 +80,16 @@ def test_template_uses_standard_runner_only():
 
 
 def test_template_is_publish_clean():
-    """Adversarial claim #1: the shipped template leaks no paid or private surface
+    """Adversarial claim #1: the shipped template leaks no restricted or private surface
     (it is scanned by the publish gate as installed product)."""
     text = _template_path().read_text(encoding="utf-8")
-    assert g.scan_paid_and_publish(text) == []
+    assert g.scan_restricted(text) == []
 
 
 def test_wizard_source_stays_publish_clean_after_f4():
-    """The F4 wire-up code itself adds no paid/private string to the wizard source."""
+    """The F4 wire-up code itself adds no restricted/private string to the wizard source."""
     text = Path(wizard.__file__).read_text(encoding="utf-8")
-    assert g.scan_paid_and_publish(text) == []
+    assert g.scan_restricted(text) == []
 
 
 # ── _detect_ci_command — read-only stack detection ──────────────────────────────────

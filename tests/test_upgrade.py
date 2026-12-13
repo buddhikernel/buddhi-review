@@ -1055,7 +1055,7 @@ def test_latest_release_reads_the_shared_cache(tmp_path):
 
 def test_the_new_module_is_publish_clean():
     src = (_PUBLIC / "buddhi_review" / "updaters.py").read_text(encoding="utf-8")
-    assert g.scan_paid_and_publish(src) == []
+    assert g.scan_restricted(src) == []
 
 
 #: Every module the seam is allowed to import — all standard library. Naming ANY other

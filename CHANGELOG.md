@@ -115,7 +115,7 @@ title: Changelog
 
 ### Features
 
-* **cli:** F3 — rebase-gate engine verb + capability hook ([#75](https://github.com/buddhikernel/buddhi-review/issues/75)) ([1f3fc8a](https://github.com/buddhikernel/buddhi-review/commit/1f3fc8ae40bff72bda36201dde17726835d9b632))
+* **cli:** F3 — rebase-gate engine verb + capability hook
 * **plugin:** FREE-6 — plugin manifest + hook self-sufficiency ([#82](https://github.com/buddhikernel/buddhi-review/issues/82)) ([9b06b7d](https://github.com/buddhikernel/buddhi-review/commit/9b06b7dea606ade4f47773523f0aafcb0d00c78e))
 * **skills:** F2 — converge open-pr/review-pr SKILL.md to the parity contract ([#78](https://github.com/buddhikernel/buddhi-review/issues/78)) ([0a87353](https://github.com/buddhikernel/buddhi-review/commit/0a873533269d59080edd7ea7c0d1ae26e0341136))
 * **test-gate:** F2 — runner detection + outcome classifier in the OSS test gate ([#77](https://github.com/buddhikernel/buddhi-review/issues/77)) ([607ca0c](https://github.com/buddhikernel/buddhi-review/commit/607ca0cbcb869e3140fd33fa8d4fdec3d8fbc829))

@@ -1,6 +1,7 @@
 """The setup wizard — step gating + config keys written."""
 import base64
 import io
+import sys
 import types
 from pathlib import Path
 
@@ -8,14 +9,30 @@ import pytest
 
 from buddhi_review import wizard
 from conftest import _yn_bridge
+from digest_words import digest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import publish_gate as g  # noqa: E402
 
 
-# Keys that must NEVER appear in a free config (they are paid surface).
-_PAID_KEYS = (
-    "telegram_bot_token", "telegram_chat_id", "github_account_plan",
-    "github_billing_token", "dashboard_refresh_interval", "budget_throttle",
-    "claude_credit_reserve", "github_review_minutes",
-)
+# Keys that must NEVER appear in a free config. Held as SHA-256 digests of the
+# lowercase key (tests/digest_words.py), so this file does not spell them.
+_RESTRICTED_KEY_DIGESTS = frozenset({
+    "9cd8971c2f956a69620b0589ebeb81fc99f787486769e7911061a99b3bc90266",
+    "5a6854904327440312166122863e1b794882155f1db7e8c1d3f3aac7a2f22354",
+    "11cbe3ca3aea128d59cb4318f9e2195452586003fc129b1eb2d3fd9e6023957c",
+    "3eeb33e23360d4d690d58a9605c18586199fd23242539904d975b0e772098dc8",
+    "18b5c756198824627073606ed71a532b6da4e5af43fb7f76ec17370075db8ed3",
+    "ddb23b62fe25af17aaa87ab3cfccb010538dd5cd8ff1ef537d0c224b10696f82",
+    "ea513f96d8273bd3ec9a43bf0a0574c464af49d069e5eaac7622b8f841f550fe",
+    "2f0a828fe7a511502652e2bb20afee84c6d35ea9c9d0a80c4207978ba4edd72e",
+})
+
+
+def _restricted_keys(cfg):
+    return [k for k in cfg if digest(str(k)) in _RESTRICTED_KEY_DIGESTS]
+
+
 _FREE_KEYS = {"plan", "active_reviewers", "auto_on_open", "notifications", "repo", "cwd",
               "repos",
               # Established (always False) at the top level once the bound repo was
@@ -61,8 +78,7 @@ def test_build_config_only_free_keys():
     cfg = wizard.build_config("pro", "acme/widgets", "/tmp/x",
                               ["copilot", "claude"], {"copilot": True, "claude": False})
     assert set(cfg.keys()) <= _FREE_KEYS
-    for k in _PAID_KEYS:
-        assert k not in cfg
+    assert _restricted_keys(cfg) == []
     assert cfg["plan"] == "pro"
     assert cfg["notifications"] == "console"
     assert cfg["active_reviewers"] == ["copilot", "claude"]
@@ -136,8 +152,7 @@ def test_run_writes_only_free_keys(monkeypatch, tmp_path):
     assert rc == 0
     cfg = _load_yaml(cfg_path)
     assert set(cfg.keys()) <= _FREE_KEYS
-    for k in _PAID_KEYS:
-        assert k not in cfg
+    assert _restricted_keys(cfg) == []
     assert cfg["notifications"] == "console"
     # F1 fail-closed install gate: _drive runs NON-interactively (no TTY), so the
     # wizard cannot obtain an explicit "this reviewer is installed" confirmation for
@@ -604,11 +619,12 @@ def test_app_install_lines_name_each_app():
     assert "gemini-code-assist" in " ".join(wizard._app_install_lines("gemini", "o/r"))
 
 
-def test_no_paid_surface_strings_in_wizard_source():
-    """OSS purity: the wizard names no paid mechanism."""
+def test_no_restricted_strings_in_wizard_source():
+    """OSS purity: the wizard names no restricted mechanism (the vocabulary is held
+    as digests by the publish gate, which scans the source)."""
     text = Path(wizard.__file__).read_text(encoding="utf-8")
-    for forbidden in ("Telegram", "Autopilot", "auto-rebase", "self-heal", "force-push", "Cockpit"):
-        assert forbidden not in text, f"{forbidden} leaked into the free wizard source"
+    assert g.scan_restricted(text) == []
+    assert "force-push" not in text
 
 
 # ── F1: fail-closed reviewer install-confirmation gate ──────────────────────────────

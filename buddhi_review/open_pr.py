@@ -429,7 +429,7 @@ def _dispatch_launch(pr_number: str, repo: str, cwd: str, err, *,
     from buddhi_review.backends import launch_review_loop
     # Resolve auto-merge to a concrete bool BEFORE the backend hand-off (mirrors
     # cli.py's _review_pr), so the wizard's repos[<repo>].auto_merge reaches a
-    # directly-invoked non-free backend too — open-pr has no --auto-merge flag of
+    # directly-invoked installed backend too — open-pr has no --auto-merge flag of
     # its own, so this is just the config lookup (no tri-state to layer on top).
     # load_config()'s own missing/parse warnings print straight to sys.stderr
     # (same as cli.py's _review_pr, which calls load_config() the same way) —

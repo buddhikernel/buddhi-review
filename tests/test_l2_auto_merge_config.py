@@ -8,10 +8,10 @@ precedence:
 
     explicit --auto-merge / --no-auto-merge  >  repos[<repo>].auto_merge  >  off
 
-There is deliberately NO global-default tier (the merge is opt-in per repo), so a
+There is deliberately NO global default (the merge is opt-in per repo), so a
 genuinely-unset run with no per-repo config never auto-merges. The resolution runs
 at BOTH loop entry points — the ``review-pr`` front door (so the resolved bool
-reaches a separately-installed PRO backend via the argv seam) and the ``run-loop``
+reaches a separately-installed backend via the argv seam) and the ``run-loop``
 engine (so a directly-invoked engine still honors the config).
 """
 from __future__ import annotations
@@ -53,7 +53,7 @@ def test_auto_merge_entry_without_key_is_off():
     assert config.auto_merge(cfg, REPO) is False
 
 
-def test_auto_merge_has_no_global_tier():
+def test_auto_merge_has_no_global_default():
     # A top-level ``auto_merge`` is NOT a global default — it is ignored entirely.
     # Only ``repos[<repo>].auto_merge`` can turn the merge on.
     cfg = {"auto_merge": True, "repos": {REPO: {"active_reviewers": ["claude"]}}}
@@ -139,7 +139,7 @@ def test_effective_always_returns_concrete_bool():
 
 def _patch_front_door(monkeypatch, cfg, captured):
     """Silence the update banner, pin the config, and capture the auto_merge kwarg
-    handed to launch_review_loop (the PRO-backend hand-off)."""
+    handed to launch_review_loop (the backend hand-off)."""
     monkeypatch.setattr(cli.update_banner, "maybe_emit_update_banner",
                         lambda **k: None)
     monkeypatch.setattr(cli, "load_config", lambda *a, **k: cfg)
@@ -155,7 +155,7 @@ def test_review_pr_unset_resolves_config_on_to_true(monkeypatch):
     cap = {}
     _patch_front_door(monkeypatch, _ON_CFG, cap)
     assert cli._review_pr(_args()) == 0
-    assert cap["auto_merge"] is True  # reaches the (PRO) backend as a resolved bool
+    assert cap["auto_merge"] is True  # reaches the backend as a resolved bool
 
 
 def test_review_pr_unset_no_config_resolves_to_false(monkeypatch):
@@ -320,7 +320,7 @@ def test_dispatch_launch_unset_resolves_config_on_to_true(monkeypatch):
     cap = {}
     _patch_dispatch_launch(monkeypatch, _ON_CFG, cap)
     open_pr._dispatch_launch("7", REPO, "/work", None)
-    assert cap["auto_merge"] is True  # reaches the (PRO) backend as a resolved bool
+    assert cap["auto_merge"] is True  # reaches the backend as a resolved bool
 
 
 def test_dispatch_launch_no_config_resolves_to_false(monkeypatch):

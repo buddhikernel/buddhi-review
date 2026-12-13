@@ -429,7 +429,8 @@ def test_default_state_path_is_local_cache(monkeypatch):
 
 def test_update_banner_module_source_is_publish_clean():
     src = (_PUBLIC / "buddhi_review" / "update_banner.py").read_text(encoding="utf-8")
-    assert g.scan_paid_and_publish(src) == []
+    assert g.scan_restricted(src) == []
+    assert g.scan_entitlement(src) == []
 
 
 def test_banner_copy_contains_no_forbidden_term():
@@ -438,7 +439,8 @@ def test_banner_copy_contains_no_forbidden_term():
         update_banner.format_banner(workflow_stale=True),
         update_banner.format_banner(buddhi_latest="0.3.0", current="0.2.1", workflow_stale=True),
     ):
-        assert g.scan_paid_and_publish(line) == [], line
+        assert g.scan_restricted(line) == [], line
+        assert g.scan_entitlement(line) == [], line
 
 
 # ── cli wiring: emitted at BOTH launch surfaces, on stderr, fail-open ────────────────

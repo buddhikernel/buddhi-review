@@ -2547,7 +2547,7 @@ def test_a_machine_set_up_by_an_earlier_release_is_confirmed(home, order):
     assert len(_backups(home)) == 1
 
 
-# ── PRO-42: the setup wizard promotes the two landing globals ──────────────────
+# ── The setup wizard promotes the two landing globals ──────────────────────────
 
 def _answers(*, auto_merge_on, lgc_on):
     def single_select(prompt, options, *, preselect=0, **kw):
@@ -2768,8 +2768,8 @@ def test_full_wizard_run_re_reads_the_file_under_the_lock(home, monkeypatch):
 
 def test_a_setup_with_no_bound_repo_writes_no_top_level_choice_keys(home, monkeypatch):
     """No repo bound means the auto-merge / label-gated-CI questions were never
-    asked, so no top-level key may be established (those keys arm the paid
-    per-repo gates)."""
+    asked, so no top-level key may be established (those keys arm the per-repo
+    gates)."""
     _stub_wizard(monkeypatch)
 
     def no_remote(argv, cwd=None, timeout=30, input=None):
@@ -2956,7 +2956,7 @@ def test_a_hold_without_the_flock_leaks_no_file_descriptor(home, monkeypatch, ca
             os.close(other)
 
 
-# ── PRO-42 safety: an unconfirmed repo resolves exactly as before ───────────────
+# ── Safety: an unconfirmed repo resolves exactly as before ──────────────────────
 # The config a fresh full setup writes for acme/widgets with label-gated CI ON, and
 # the same config WITHOUT the established top-level keys (what setup wrote before).
 

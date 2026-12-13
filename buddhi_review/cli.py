@@ -112,7 +112,7 @@ def _effective_auto_merge(args: argparse.Namespace, cfg: dict) -> bool:
     Tri-state resolution, fail-closed: an explicit ``--auto-merge`` /
     ``--no-auto-merge`` flag (``True`` / ``False``) always wins; an UNSET flag
     (``None``) falls back to the repo's configured ``repos[<repo>].auto_merge``,
-    else off. There is deliberately no global-default tier (the merge is opt-in per
+    else off. There is deliberately no global default (the merge is opt-in per
     repo). Shared by the ``review-pr`` front door and the ``run-loop`` engine so the
     two never drift, and so a genuinely-unset run with no per-repo config resolves
     to ``False`` (never auto-merges a PR the operator did not opt into)."""
@@ -586,7 +586,7 @@ def _detect_rebase_base(args: argparse.Namespace) -> str:
 def _rebase_check(args: argparse.Namespace) -> int:
     """The ``rebase-check`` verb: report rebase state as JSON + guidance.
 
-    Strictly check-only, on every tier — never mutates. The action
+    Strictly check-only — never mutates. The action
     verb is the separate ``rebase`` subcommand (see ``_rebase``)."""
     from buddhi_review import rebase_gate
 
@@ -778,7 +778,7 @@ def _split_command(argv: List[str]) -> tuple[Optional[str], List[str]]:
 def _dispatch_unclaimed_command(command: str, trailing: List[str], *,
                                 backends: Optional[List] = None,
                                 stream: Optional[TextIO] = None) -> int:
-    """Route a non-free command through the front door.
+    """Route a command that is not built in through the front door.
 
     A separately-installed backend may CLAIM the command via the optional
     ``claimed_commands`` hook (never part of the Backend Protocol); the highest-
@@ -803,7 +803,7 @@ def _dispatch_unclaimed_command(command: str, trailing: List[str], *,
 def main(argv: Optional[List[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    # Intercept a non-free command BEFORE argparse (which would SystemExit(2) on it):
+    # Intercept a command that is not built in BEFORE argparse (which would SystemExit(2) on it):
     # a claiming backend runs it, else it gets the plain error.
     command, trailing = _split_command(raw_argv)
     if command is not None and command not in _known_commands(parser):

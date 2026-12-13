@@ -18,11 +18,15 @@ drift apart unnoticed.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import yaml
 
 from buddhi_review import detectors
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import publish_gate as g  # noqa: E402
 
 TEMPLATE = (
     Path(__file__).resolve().parent.parent
@@ -188,8 +192,10 @@ def test_workflow_stays_publish_clean() -> None:
     """The bundled template ships in an OSS package — it must not leak private
     paths, account handles, or internal reference markers."""
     text = _workflow_text()
-    for needle in ("manasvi", "m-s-21", "/Users/", "buddhi/", "buddhi-claude"):
+    for needle in ("/Users/", "buddhi/", "buddhi-claude"):
         assert needle not in text, f"private reference {needle!r} leaked into the template"
+    # Author / handle / restricted names are held as digests by the publish gate.
+    assert g.scan_restricted(text) == []
 
 
 # ---------------------------------------------------------------------------
@@ -249,12 +255,13 @@ def test_guard_fails_only_on_the_auth_signature_not_a_clean_or_plain_failure() -
 
 def test_guard_is_self_contained_and_publish_clean() -> None:
     """The template is copied verbatim into third-party repos, so the guard
-    script must reference no repo file and leak no private/paid identifier."""
+    script must reference no repo file and leak no private or restricted identifier."""
     run = _guard_step()["run"]
-    for forbidden in ("tools/", "python3 ", "../", "review_loop"):
+    for forbidden in ("tools/", "python3 ", "../"):
         assert forbidden not in run, f"guard script references {forbidden!r}"
-    for needle in ("manasvi", "m-s-21", "/Users/", "buddhi/", "buddhi-claude"):
+    for needle in ("/Users/", "buddhi/", "buddhi-claude"):
         assert needle not in run, f"private reference {needle!r} leaked into the guard"
+    assert g.scan_strict(run) == []
 
 
 def test_credential_inputs_unchanged_and_runs_on_standard_runner() -> None:

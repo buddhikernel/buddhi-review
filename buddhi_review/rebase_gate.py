@@ -321,7 +321,7 @@ def guidance_text(result: Dict[str, Any]) -> str:
     """Human-readable guidance based on the rebase_check result.
 
     This is the text the SKILL.md gate used to carry as prose; the engine now
-    owns it so the skill text can be tier-neutral and reference this verb."""
+    owns it so the skill text stays backend-neutral and references this verb."""
     status = result.get("status", "error")
     base = result.get("base", "main")
     baseref = result.get("base_resolved") or f"origin/{base}"
@@ -408,7 +408,7 @@ def run_check_verb(
     """The ``rebase-check`` subcommand body: check + guidance only, NEVER
     mutates. Run :func:`rebase_check`, print JSON, then print guidance.
 
-    Strictly read-only on every tier — there is no capability hook here. The
+    Strictly read-only — there is no capability hook here. The
     ``run_rebase`` delegation lives in :func:`run_rebase_verb` (the
     separate ``rebase`` action verb) so a check-only invocation can never
     surprise the caller by mutating the repo."""

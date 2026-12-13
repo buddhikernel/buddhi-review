@@ -171,7 +171,7 @@ echo "log: $LOG"
 echo "Cleared for takeoff — buddhi-review launched (PID $PID) on PR #${PR}" >&2
 echo "Telemetry (live log) — follow it with:  tail -n +1 -f \"$LOG\"" >&2
 
-# The "where to watch" pointer as a NOTICE: line on STDOUT. The tier-neutral
+# The "where to watch" pointer as a NOTICE: line on STDOUT. The backend-neutral
 # SKILL.md relays every NOTICE: line verbatim, so this telemetry pointer reaches
 # the user's chat reply without the skill hard-coding any engine-specific content
 # itself — an engine with a richer place to watch simply prints its own NOTICE:
