@@ -373,6 +373,7 @@ def test_fixture_is_publish_clean(path):
     product name, or token may ride a shipped fixture."""
     text = path.read_text(encoding="utf-8")
     assert g.scan_strict(text) == [], f"{path.name}: restricted string leaked"
+    assert g.scan_restricted(text) == [], f"{path.name}: restricted string leaked"
     lower = text.lower()
     for term in _FORBIDDEN:
         assert term not in lower, f"{path.name}: publish-gate string '{term}' leaked"

@@ -475,6 +475,13 @@ def _restricted_in(view: str, rules: Matcher | None) -> list[tuple[Key, int]]:
     """Restricted terms and credential shapes in one lowercase view, with offsets."""
     scrubbed = _blank(view, _KERNEL_SEAM_ALLOWLIST)
     found = [(("restricted", d), off) for d, off in (rules or _RULES).locate(view, scrubbed)]
+    found.extend(_secret_shapes_in(view))
+    return found
+
+
+def _secret_shapes_in(view: str) -> list[tuple[Key, int]]:
+    """Credential-shape findings in one lowercase view, with offsets."""
+    found = []
     for label, pat in _SECRET_PATTERNS:
         m = pat.search(view)
         if m:
@@ -533,7 +540,8 @@ def scan_strict(text: str) -> list[str]:
     """Like :func:`scan_restricted` but every term is matched as a plain
     substring of the text (no word boundaries, no kernel-seam scrub)."""
     found = _scan_views(
-        text, lambda v: [(("restricted", d), off) for d, off in _STRICT_RULES.locate(v, v)])
+        text, lambda v: [(("restricted", d), off) for d, off in _STRICT_RULES.locate(v, v)]
+        + _secret_shapes_in(v))
     return [_message(k) for k in found]
 
 
@@ -882,11 +890,12 @@ def unpack_sdist(sdist: Path, dest: Path) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(sdist) as tar:
         _safe_extract(tar, dest)
-    inner = [p for p in dest.iterdir() if p.is_dir()]
-    if len(inner) != 1:
+    top_level = list(dest.iterdir())
+    inner = [p for p in top_level if p.is_dir()]
+    if len(top_level) != 1 or len(inner) != 1:
         raise ValueError(
             f"unexpected sdist layout: expected exactly one top-level directory, "
-            f"got {len(inner)}: {[_safe_path(p.name) for p in inner]}"
+            f"got {len(top_level)}: {[_safe_path(p.name) for p in top_level]}"
         )
     return inner[0]
 
@@ -931,6 +940,11 @@ def run_artifact_gate(public_dir: Path, *, isolation: bool = False,
 
     # Scan the sdist (its package-rooted inner dir).
     sdist_tree = unpack_sdist(sdist, tmp / "sdist")
+    number = {key: n for n, key in enumerate(rule_table(), 1)}
+    shown = _safe_path(sdist_tree.name)
+    for key in _name_keys(sdist_tree.name, None, None, words=False):
+        if key[0] != "check":
+            result.problems.append(f"[sdist] {shown}: path name matches rule {number[key]}")
     result.problems += [f"[sdist] {p}" for p in scan_tree(sdist_tree)]
     return result
 

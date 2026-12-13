@@ -288,6 +288,12 @@ def test_strict_scan_matches_plain_substrings(monkeypatch):
     assert g.scan_strict("lib.zqsyn0.seam") and g.scan_restricted("lib.zqsyn0.seam") == []
 
 
+def test_strict_scan_catches_credential_shapes():
+    """Fixture hygiene uses the strict scanner, so it must reject secrets too."""
+    token = "1234567890:" + "a" * 34
+    assert g.scan_strict(token) == ["likely secret (chat-bot token shape) — value redacted"]
+
+
 def test_the_raw_text_is_scanned_as_well_as_the_normalised_text():
     """Normalisation composes a letter and a combining mark into one character, so a
     term that ends in that letter is gone from the normalised text while a plain
