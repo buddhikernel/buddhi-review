@@ -27,8 +27,8 @@ references the free skill ships — the *signaled* OOB source and the
 
 NOTE: ``force-push`` is deliberately NOT forbidden — ``merge.py`` legitimately
 documents the free squash-merge as one that "never force-pushes". The git
-``--force-with-lease`` flag the guardrail hook (FREE-2) documents as a thing it
-BLOCKS is likewise allowlisted out of the entitlement ``lease`` scan.
+``--force-with-lease`` flag is likewise allowlisted out of the entitlement
+``lease`` scan.
 """
 import sys
 from pathlib import Path
@@ -54,18 +54,9 @@ def _shipped_files():
     return files
 
 
-def _acquisition_allowlisted(path: Path) -> bool:
-    """True for the ONE sanctioned license-acquisition module (PRO-6 §E.9(a)),
-    which may name the pro package it installs + the Keygen acquisition vocabulary
-    the rest of the tree may not."""
-    return path.relative_to(_PKG.parent).as_posix() in g._ACQUISITION_ALLOWLIST
-
-
 @pytest.mark.parametrize("path", _shipped_files(), ids=lambda p: str(p.name))
 def test_no_paid_or_private_surface(path):
-    hits = g.scan_paid_and_publish(
-        path.read_text(encoding="utf-8"),
-        allow_acquisition=_acquisition_allowlisted(path))
+    hits = g.scan_paid_and_publish(path.read_text(encoding="utf-8"))
     assert hits == [], f"{path.name}: {hits}"
 
 
@@ -106,7 +97,6 @@ _VOCAB_SCAFFOLDING = frozenset({
     "tests/test_notifier_transparency.py",   # asserts a paid channel value coerces to console
     "tests/test_shell_env.py",               # asserts paid env keys never reach the env
     "tests/test_wizard.py",                  # asserts wizard output ships no paid name
-    "tests/test_pro_trial.py",               # the acquisition module's test names the pro package it installs
 })
 
 
@@ -216,51 +206,13 @@ def test_allowlist_pins_to_relative_path_not_basename(tmp_path):
 
 
 # ── No entitlement / licence-check logic anywhere in the free code ─────────────────
-# The free skill performs NO licence/entitlement/lease check (exec-plan §E.1): such
-# logic in readable source is both trivially patched out AND a blueprint of the paid
-# architecture. The front-door seam asks a backend only a generic yes/no
-# (``is_active()``) — never why. This guard locks that invariant over the package
-# CODE surface (``*.py`` / ``*.sh``); docs legitimately mention "MIT License" and a
-# provider "entitlement", so the scan never runs over them.
+# The free skill performs NO licence/entitlement/lease check. This guard locks that
+# invariant over the package CODE surface (``*.py`` / ``*.sh``); docs legitimately
+# mention "MIT License" and a provider "entitlement", so the scan never runs over them.
 _CODE_FILES = [p for p in _shipped_files() if p.suffix in (".py", ".sh")]
 
 
 @pytest.mark.parametrize("path", _CODE_FILES, ids=lambda p: str(p.name))
 def test_no_entitlement_logic_symbols(path):
-    if _acquisition_allowlisted(path):
-        pytest.skip("pro_trial.py is the sanctioned acquisition module — it may name "
-                    "the Keygen acquisition vocabulary; the creation-only guard below "
-                    "asserts it holds ZERO enforcement logic")
     hits = g.scan_entitlement(path.read_text(encoding="utf-8"))
     assert hits == [], f"{path.name}: {hits}"
-
-
-# ── The acquisition allowlist is scoped, not a hole: acquisition ONLY, never
-#    enforcement ──────────────────────────────────────────────────────────────────
-# pro_trial.py is allowed the acquisition vocabulary so the free tool can get a key
-# from the Buddhi Review service + install the wheel — but it must contain acquisition
-# requests ONLY, and ZERO entitlement-ENFORCEMENT logic (no signed-machine-
-# file verify, no runtime lease check, no signature math). The compiled wheel checks
-# itself (§E.1/§E.3); a lease check in the readable free tree is both trivially
-# patched AND a blueprint of the paid architecture. These greppable markers pin that.
-_ENFORCEMENT_MARKERS = (
-    "verify_lease", "require_lease", "ed25519", "machine_file", "machine-file",
-    "machine file", "parse_and_verify", "heartbeat", "anti_rollback",
-    "last_seen_online", "signed machine",
-)
-# The service routes it acquires a key through: the trial, a paid seat's claim, recovery.
-_ACQUISITION_MARKERS = ('"/trial/code"', '"/claim"', '"/recover"')
-
-
-def test_acquisition_module_is_creation_only():
-    """The allowlisted acquisition module holds acquisition requests only, and NO
-    entitlement-enforcement logic."""
-    allowlisted = [p for p in _CODE_FILES if _acquisition_allowlisted(p)]
-    assert allowlisted, "the acquisition allowlist names a module that is not shipped"
-    for path in allowlisted:
-        text = path.read_text(encoding="utf-8").lower()
-        present = [m for m in _ENFORCEMENT_MARKERS if m in text]
-        assert present == [], f"{path.name}: enforcement logic leaked in: {present}"
-        assert any(m in text for m in _ACQUISITION_MARKERS), (
-            f"{path.name}: no acquisition markers found — is this still the "
-            f"acquisition module?")

@@ -1,4 +1,4 @@
-"""The setup wizard — step gating (free vs locked teaser) + config keys written."""
+"""The setup wizard — step gating + config keys written."""
 import base64
 import io
 import types
@@ -101,10 +101,7 @@ def _fake_run_factory(*, workflow_present, gh_authed=True):
     return fake_run
 
 
-def _drive(monkeypatch, tmp_path, *, workflow_present, suppress_upsell=False, answers="default"):
-    monkeypatch.delenv("BUDDHI_NO_UPSELL", raising=False)
-    if suppress_upsell:
-        monkeypatch.setenv("BUDDHI_NO_UPSELL", "1")
+def _drive(monkeypatch, tmp_path, *, workflow_present, answers="default"):
     cfg_path = tmp_path / "config.yaml"
     buf = io.StringIO()
     run = _fake_run_factory(workflow_present=workflow_present)
@@ -294,24 +291,8 @@ def test_full_run_without_the_optin_leaves_the_update_pr_unlabeled(monkeypatch, 
     assert not [c for c in calls if c[:3] == ["gh", "pr", "edit"]], calls
 
 
-def test_run_renders_locked_teasers(monkeypatch, tmp_path):
-    _, out, _ = _drive(monkeypatch, tmp_path, workflow_present=True)
-    # Steps 4 & 6 render the locked budget + monitoring nudges (single-benefit).
-    assert wizard._BUDGETS_TEASER in out
-    assert wizard._MONITORING_TEASER in out
-    assert "🔒" in out
-
-
-def test_locked_teasers_suppressed_by_env(monkeypatch, tmp_path):
-    _, out, _ = _drive(monkeypatch, tmp_path, workflow_present=True, suppress_upsell=True)
-    assert wizard._BUDGETS_TEASER not in out
-    assert wizard._MONITORING_TEASER not in out
-
-
 def test_step_done_has_no_coming_soon_teaser():
-    """The 'coming soon' teaser is retired now that the trial is live (PRO-6): the
-    done panel is non-interactive and carries no upgrade line — the live offer is a
-    separate, gated step (step_pro_trial)."""
+    """The done panel is non-interactive and carries no teaser line."""
     pal = wizard._Palette(False)
     buf = io.StringIO()
     wizard.step_done(Path("/tmp/x.yaml"), pal=pal, stream=buf)
@@ -320,96 +301,9 @@ def test_step_done_has_no_coming_soon_teaser():
     assert "config written" in out
 
 
-def _pro_trial_stub(monkeypatch, *, allowed=True):
-    """step_pro_trial UI tests: the offer's gating answers ``allowed``, the paid release
-    reads as published (with a wheel for this interpreter), and pro_trial.trial_step
-    records the terminal it was handed. ``calls["release"]`` counts the requests to
-    the release route."""
-    from packaging import tags
-    calls = {"release": 0, "ui": []}
-    monkeypatch.setattr(wizard, "_is_tty", lambda: True)
-    monkeypatch.setattr(wizard, "_streams_are_tty", lambda: True)
-    monkeypatch.setattr(wizard.pro_trial, "offer_allowed", lambda **k: allowed)
-
-    def _release():
-        calls["release"] += 1
-        return {"status": "open", "wheels": [str(next(iter(tags.sys_tags())))]}
-    monkeypatch.setattr(wizard.pro_trial, "_release_fetch", _release)
-    return calls
-
-
-def test_step_pro_trial_offers_the_trial_through_the_wizards_own_controls(monkeypatch):
-    """The step hands pro_trial the wizard's terminal: its rows, its yes/no control
-    and its hidden reader. A No is the durable decline."""
-    calls = _pro_trial_stub(monkeypatch, allowed=True)
-    monkeypatch.setattr(wizard, "single_select", _yn_bridge)
-    monkeypatch.setattr(wizard.pro_trial, "record_declined",
-                        lambda **k: calls.__setitem__("declined", True))
-    monkeypatch.setattr(wizard.pro_trial, "record_offer_shown", lambda **k: False)
-    buf = io.StringIO()
-    asked = []
-    stopped = wizard.step_pro_trial("acme/widgets", pal=wizard._Palette(False), stream=buf,
-                                    input_fn=lambda prompt="": asked.append(prompt) or "n")
-    assert stopped is False
-    assert f"▸ {wizard._PRO_TRIAL_OFFER}" in buf.getvalue()
-    assert wizard._PRO_TRIAL_OFFER == ("Try Buddhi Review Pro — automation that carries a run "
-                                       "like this to the finish on its own.")
-    assert asked == ["Start or continue your free 14-day Pro trial?"]
-    assert calls["declined"] is True and calls["release"] == 1
-
-
-def test_step_pro_trial_reads_codes_through_the_hidden_reader(monkeypatch):
-    """Every code that must not reach the scrollback goes through the wizard's hidden,
-    wrapped-paste-safe reader, never ``input_fn``."""
-    _pro_trial_stub(monkeypatch, allowed=True)
-    seen = {}
-
-    def trial_step(ui, **k):
-        seen["ui"] = ui
-        return False
-    monkeypatch.setattr(wizard.pro_trial, "trial_step", trial_step)
-    prefaces = []
-    monkeypatch.setattr(wizard, "_read_hidden_tty", lambda prompt, preface=True: (
-        prefaces.append(preface) or "HIDDEN-" + prompt.strip()))
-    wizard.step_pro_trial("acme/widgets", pal=wizard._Palette(False), stream=io.StringIO(),
-                          input_fn=lambda prompt="": pytest.fail("echoing reader used"))
-    assert seen["ui"].ask_hidden("Paste the recovery code: ") == "HIDDEN-Paste the recovery code:"
-    assert seen["ui"].interactive is True
-    # no line of the reader's own before an approved prompt
-    assert prefaces == [False]
-
-
-@pytest.mark.parametrize("stdin_tty,stdout_tty,expected", [
-    (True, True, True), (True, False, False), (False, True, False)])
-def test_acquisition_eligibility_does_not_need_posix_raw_input(monkeypatch, stdin_tty,
-                                                               stdout_tty, expected):
-    """A native Windows terminal (no termios / tty, so _is_tty() is False) is still
-    interactive for setup --buy / --activate / --recover: eligibility reads the streams."""
-    import builtins
-    real_import = builtins.__import__
-
-    def no_posix(name, *a, **k):
-        if name in ("termios", "tty"):
-            raise ImportError(name)
-        return real_import(name, *a, **k)
-    monkeypatch.setattr(builtins, "__import__", no_posix)
-    monkeypatch.setattr(wizard.sys, "stdin", types.SimpleNamespace(isatty=lambda: stdin_tty))
-    monkeypatch.setattr(wizard.sys, "stdout", types.SimpleNamespace(isatty=lambda: stdout_tty))
-    assert wizard._is_tty() is False
-    ui = wizard._acquisition_ui(pal=wizard._Palette(False), stream=io.StringIO())
-    assert ui.interactive is expected
-
-
-def test_acquisition_eligibility_is_false_on_a_closed_stream(monkeypatch):
-    def closed():
-        raise ValueError("I/O operation on closed file")
-    monkeypatch.setattr(wizard.sys, "stdin", types.SimpleNamespace(isatty=closed))
-    assert wizard._streams_are_tty() is False
-
-
-def test_the_acquisition_reader_never_falls_back_to_an_echoing_read(monkeypatch):
+def test_the_hidden_reader_never_falls_back_to_an_echoing_read(monkeypatch):
     """When echo cannot be turned off, Python's getpass warns and reads with echo ON;
-    a setup or recovery code must never be read that way."""
+    a secret must never be read that way."""
     import getpass
     import warnings
     echoed = []
@@ -421,11 +315,6 @@ def test_the_acquisition_reader_never_falls_back_to_an_echoing_read(monkeypatch)
     monkeypatch.setattr(getpass, "getpass", echoing_getpass)
     assert wizard._never_echoing_getpass("Paste: ") == ""
     assert echoed == []
-    monkeypatch.setattr(wizard, "_is_tty", lambda: False)        # no TTY reader either
-    ui = wizard._acquisition_ui(pal=wizard._Palette(False), stream=io.StringIO())
-    assert ui.ask_hidden("Paste your setup code (it stays hidden):") == ""
-    from buddhi_review import pro_trial
-    assert pro_trial._hidden_paste_input("Paste: ") == "" and echoed == []
 
 
 def _echoing_getpass(monkeypatch):
@@ -448,36 +337,21 @@ def _stop(*_a, **_k):
     raise KeyboardInterrupt
 
 
-@pytest.mark.parametrize("route", ["--buy", "--activate", "--recover", "held work",
-                                   "--repo", "reviewers"])
+@pytest.mark.parametrize("route", ["--repo", "reviewers"])
 def test_no_secret_prompt_setup_runs_can_echo(monkeypatch, tmp_path, route):
-    """Every secret reader `run()` hands out — to the Pro setup paths, to the held-work
-    finisher, to the per-repo confirm and to the reviewer step (the Claude and GitHub
-    tokens) — refuses to read rather than read with echo on."""
+    """Every secret reader `run()` hands out — to the per-repo confirm and to the
+    reviewer step (the Claude and GitHub tokens) — refuses to read rather than read
+    with echo on."""
     echoed = _echoing_getpass(monkeypatch)
     got = {}
-    if route.startswith("--") and route != "--repo":
-        entry = {"--buy": "run_buy", "--activate": "run_activate",
-                 "--recover": "run_recover"}[route]
-        monkeypatch.setattr(wizard.pro_trial, entry,
-                            lambda ui, **k: got.setdefault("read", ui.ask_hidden) and 0)
-        argv = [route]
-    elif route == "held work":
-        monkeypatch.setattr(wizard.pro_trial, "has_held_work", lambda **k: True)
-        monkeypatch.setattr(wizard.pro_trial, "finish_held_work",
-                            lambda ui, release=None: got.setdefault("read", ui.ask_hidden))
-        monkeypatch.setattr(wizard, "step_doctor", _stop)
-        argv = None
-    elif route == "--repo":
+    if route == "--repo":
         monkeypatch.setattr(wizard, "confirm_repo_interactive",
                             lambda *a, **k: got.setdefault("read", k["getpass_fn"]) and 0)
         argv = ["--repo", "acme/widgets"]
     else:
-        monkeypatch.setattr(wizard.pro_trial, "has_held_work", lambda **k: False)
         monkeypatch.setattr(wizard, "step_doctor", lambda **k: {})
         monkeypatch.setattr(wizard, "step_plan", lambda *a, **k: "free")
         monkeypatch.setattr(wizard, "step_repo", lambda *a, **k: (None, None))
-        monkeypatch.setattr(wizard, "step_budgets_locked", lambda **k: None)
 
         def reviewers(*a, **k):
             got["read"] = k["getpass_fn"]
@@ -488,56 +362,6 @@ def test_no_secret_prompt_setup_runs_can_echo(monkeypatch, tmp_path, route):
                input_fn=lambda *a: "")
     assert got["read"]("Paste it: ") == ""
     assert echoed == []
-
-
-def test_step_pro_trial_skips_when_not_allowed(monkeypatch):
-    calls = _pro_trial_stub(monkeypatch, allowed=False)
-    buf = io.StringIO()
-    wizard.step_pro_trial("acme/widgets", pal=wizard._Palette(False), stream=buf,
-                          input_fn=lambda *a: "y")
-    assert buf.getvalue() == ""       # nothing shown when the offer is not allowed
-    assert calls["release"] == 0      # …and the release route is never asked
-
-
-def test_step_pro_trial_skips_off_tty(monkeypatch):
-    calls = _pro_trial_stub(monkeypatch, allowed=True)
-    monkeypatch.setattr(wizard, "_streams_are_tty", lambda: False)
-    buf = io.StringIO()
-    wizard.step_pro_trial(None, pal=wizard._Palette(False), stream=buf,
-                          input_fn=lambda *a: "y")
-    assert buf.getvalue() == ""
-    assert calls["release"] == 0
-
-
-def test_ctrl_c_in_the_trial_step_skips_the_review_question(monkeypatch, tmp_path):
-    monkeypatch.setattr(wizard, "step_pro_trial", lambda *a, **k: True)
-    monkeypatch.setattr(wizard, "_offer_first_review",
-                        lambda *a, **k: pytest.fail("asked to review a PR after Ctrl-C"))
-    rc, _out, _ = _drive(monkeypatch, tmp_path, workflow_present=True)
-    assert rc == 0
-
-
-@pytest.mark.parametrize("flag, entry", [("--buy", "run_buy"), ("--activate", "run_activate"),
-                                         ("--recover", "run_recover")])
-def test_a_pro_setup_flag_runs_only_its_path(monkeypatch, tmp_path, flag, entry):
-    ran = []
-    monkeypatch.setattr(wizard.pro_trial, entry, lambda ui, **k: ran.append(ui) or 7)
-    monkeypatch.setattr(wizard, "step_doctor", lambda **k: pytest.fail("wizard ran"))
-    rc = wizard.run(argv=[flag], config_path=tmp_path / "c.yaml", stream=io.StringIO(),
-                    input_fn=lambda *a: pytest.fail("prompted"))
-    assert rc == 7 and len(ran) == 1
-
-
-def test_a_plain_setup_finishes_held_work_before_the_wizard(monkeypatch, tmp_path):
-    order = []
-    monkeypatch.setattr(wizard.pro_trial, "has_held_work", lambda **k: True)
-    monkeypatch.setattr(wizard.pro_trial, "finish_held_work",
-                        lambda ui, release=None: order.append(("held", release is not None)))
-    monkeypatch.setattr(wizard, "step_doctor",
-                        lambda **k: order.append(("doctor", None)) or (_ for _ in ()).throw(
-                            KeyboardInterrupt()))
-    rc = wizard.run(argv=None, config_path=tmp_path / "c.yaml", stream=io.StringIO())
-    assert order == [("held", True), ("doctor", None)] and rc == 1
 
 
 def test_claude_workflow_written_when_absent(monkeypatch, tmp_path):
@@ -781,8 +605,7 @@ def test_app_install_lines_name_each_app():
 
 
 def test_no_paid_surface_strings_in_wizard_source():
-    """OSS purity: the wizard names no paid mechanism. The locked teasers cite a
-    benefit (e.g. 'Mobile push'), never the paid product or channel by name."""
+    """OSS purity: the wizard names no paid mechanism."""
     text = Path(wizard.__file__).read_text(encoding="utf-8")
     for forbidden in ("Telegram", "Autopilot", "auto-rebase", "self-heal", "force-push", "Cockpit"):
         assert forbidden not in text, f"{forbidden} leaked into the free wizard source"
@@ -1108,7 +931,6 @@ def test_offer_first_review_silent_on_decline_or_non_tty(monkeypatch):
 def test_full_run_offers_first_review_at_done(monkeypatch, tmp_path):
     """The full wizard wires the offer in after step_done: a TTY run that says yes to
     'Review an open PR now?' prints the launch command."""
-    monkeypatch.delenv("BUDDHI_NO_UPSELL", raising=False)
     monkeypatch.setattr(wizard, "_is_tty", lambda: True)
     monkeypatch.setattr(wizard, "single_select", _yn_bridge)
     # Neuter the Claude secret / update sub-prompts so only the prompts under test run.
@@ -1143,7 +965,6 @@ def test_non_interactive_full_run_persists_no_auto_reviewer(monkeypatch, tmp_pat
     'selected' all four reviewers in the multi-select. Recording an unconfirmed app
     reviewer as an auto-reviewer is exactly what let the loop merge a zero-review PR;
     this asserts the gate's drop reaches the WRITTEN config, not just the return value."""
-    monkeypatch.delenv("BUDDHI_NO_UPSELL", raising=False)
     cfg_path = tmp_path / "config.yaml"
     buf = io.StringIO()
     run = _fake_run_factory(workflow_present=True)

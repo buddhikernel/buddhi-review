@@ -123,7 +123,7 @@ def test_scanner_catches_paid_surface(name, text):
 # Every paid-monolith module/namespace identifier (the open-core-split copy-paste
 # vector) must be caught both as a bare import and as a from-import.
 _PAID_MODULES = [
-    "buddhi_pro", "buddhikernel_pro", "buddhi_review_pro", "dashboard_collect", "dashboard_synth",
+    "buddhi_pro", "buddhikernel_pro", "dashboard_collect", "dashboard_synth",
     "dashboard_render", "dashboard_live", "dashboard_settings", "status_data",
     "status_ipc", "usage_cli", "usage_snapshot", "claude_usage", "loop_ledger",
     "parent_merge_watcher", "merge_conflict_resolver", "dispatch_bridge",
@@ -252,7 +252,8 @@ def test_binary_or_nul_file_fails_closed(tmp_path):
 
 def test_entitlement_scan_is_code_only(tmp_path):
     """The entitlement-logic scan runs over package CODE, never docs: a README
-    that mentions a provider 'entitlement' or the MIT 'License' is legitimate."""
+    that mentions a provider 'entitlement' or the MIT 'License' is legitimate,
+    while a check symbol in any package ``.py`` / ``.sh`` fails the tree scan."""
     root = tmp_path / "pkg"
     (root / "buddhi_review").mkdir(parents=True)
     (root / "buddhi_review" / "m.py").write_text("# pure logic\n")
@@ -260,6 +261,12 @@ def test_entitlement_scan_is_code_only(tmp_path):
         "## License\nMIT.\n\nGemini Code Assist entitlement (free tier).\n"
     )
     assert g.scan_tree(root) == [], "README licence/entitlement prose wrongly flagged"
+    (root / "buddhi_review" / "gate.py").write_text("verify_lease(machine)\n")
+    (root / "buddhi_review" / "gate.sh").write_text("keygen validate\n")
+    problems = g.scan_tree(root)
+    assert any("buddhi_review/gate.py" in p and "verify_lease" in p for p in problems)
+    assert any("buddhi_review/gate.sh" in p and "keygen" in p for p in problems)
+    assert not any("README.md" in p for p in problems)
 
 
 # ── Publish boundary: only public/ ships; above-public is the wall ──────────────

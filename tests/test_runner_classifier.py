@@ -1856,7 +1856,10 @@ class TestNpmBinPathDirs:
         leaf.mkdir(parents=True)
         assert tr.npm_bin_path_dirs(str(leaf)) == []
 
-    def test_never_raises_on_bogus_base(self):
+    def test_never_raises_on_bogus_base(self, tmp_path, monkeypatch):
+        # "" and None fall back to the working directory: run from a folder with
+        # no node_modules above it, so one in the machine's home folder cannot leak in.
+        monkeypatch.chdir(tmp_path)
         assert tr.npm_bin_path_dirs("") == []
         assert tr.npm_bin_path_dirs(None) == []
 

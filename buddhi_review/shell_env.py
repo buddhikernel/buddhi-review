@@ -21,8 +21,7 @@ import tempfile
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
-# The block marker. A neutral label — it names no notification channel or paid
-# surface; it only marks the lines this module owns so a re-write replaces them
+# The block marker. A neutral label — it names no notification channel; it only marks the lines this module owns so a re-write replaces them
 # in place rather than appending a duplicate block.
 MARKER = "# Added by buddhi-review setup"
 

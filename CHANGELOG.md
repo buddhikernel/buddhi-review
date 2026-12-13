@@ -42,7 +42,6 @@ title: Changelog
 
 * **round-driver:** a cosmetic-only round merges on the review already in hand, and only a substantive fix earns a re-review ([#112](https://github.com/buddhikernel/buddhi-review/issues/112)) ([cc06aa0](https://github.com/buddhikernel/buddhi-review/commit/cc06aa086527c2c3f0bb6c45f52b4c4c07fc4fd1))
 * **round-driver:** a substantive fix moves the review boundary whenever it is applied and pushed ([#114](https://github.com/buddhikernel/buddhi-review/issues/114)) ([6002915](https://github.com/buddhikernel/buddhi-review/commit/600291563cae72a797fdf725838fd6e2755498bc))
-* **wizard:** WS11 — correct Pro links and activation guidance ([#111](https://github.com/buddhikernel/buddhi-review/issues/111)) ([f8fe27a](https://github.com/buddhikernel/buddhi-review/commit/f8fe27ab58309eb670c464908c633aadf9a5c700))
 
 ## [0.9.0](https://github.com/buddhikernel/buddhi-review/compare/v0.8.0...v0.9.0) (2026-09-15)
 
@@ -116,10 +115,8 @@ title: Changelog
 
 ### Features
 
-* **cli:** F1 — unclaimed-command fallback seam + lapsed-licence notice ([#74](https://github.com/buddhikernel/buddhi-review/issues/74)) ([9a4ceea](https://github.com/buddhikernel/buddhi-review/commit/9a4ceea49e299a5e9411a4d8718f72c45c1484b7))
-* **cli:** F3 — rebase-gate engine verb + paid-action capability hook ([#75](https://github.com/buddhikernel/buddhi-review/issues/75)) ([1f3fc8a](https://github.com/buddhikernel/buddhi-review/commit/1f3fc8ae40bff72bda36201dde17726835d9b632))
+* **cli:** F3 — rebase-gate engine verb + capability hook ([#75](https://github.com/buddhikernel/buddhi-review/issues/75)) ([1f3fc8a](https://github.com/buddhikernel/buddhi-review/commit/1f3fc8ae40bff72bda36201dde17726835d9b632))
 * **plugin:** FREE-6 — plugin manifest + hook self-sufficiency ([#82](https://github.com/buddhikernel/buddhi-review/issues/82)) ([9b06b7d](https://github.com/buddhikernel/buddhi-review/commit/9b06b7dea606ade4f47773523f0aafcb0d00c78e))
-* **setup:** PRO-6 — first-run Pro trial bootstrap (server-less 14-day trial + convert path) ([#79](https://github.com/buddhikernel/buddhi-review/issues/79)) ([8351a44](https://github.com/buddhikernel/buddhi-review/commit/8351a44ef95bb66942ce7db76cdfc3b1017ae6c9))
 * **skills:** F2 — converge open-pr/review-pr SKILL.md to the parity contract ([#78](https://github.com/buddhikernel/buddhi-review/issues/78)) ([0a87353](https://github.com/buddhikernel/buddhi-review/commit/0a873533269d59080edd7ea7c0d1ae26e0341136))
 * **test-gate:** F2 — runner detection + outcome classifier in the OSS test gate ([#77](https://github.com/buddhikernel/buddhi-review/issues/77)) ([607ca0c](https://github.com/buddhikernel/buddhi-review/commit/607ca0cbcb869e3140fd33fa8d4fdec3d8fbc829))
 
@@ -187,7 +184,6 @@ title: Changelog
 * **setup:** wire provisioning into per-repo confirm + bundle clean ready-for-ci template (F4) ([#10](https://github.com/buddhikernel/buddhi-review/issues/10)) ([ffa4326](https://github.com/buddhikernel/buddhi-review/commit/ffa432673b109688783117f7bda2f3d3df7aa54c))
 * **setup:** wizard per-repo confirm flow + label-gated-CI question (F3) ([#8](https://github.com/buddhikernel/buddhi-review/issues/8)) ([622bb63](https://github.com/buddhikernel/buddhi-review/commit/622bb63597d69c09f4bd37f3e81d09c44bef63ac))
 * single-source package version + add skill provenance/transform seam ([#1](https://github.com/buddhikernel/buddhi-review/issues/1)) ([ca6bf95](https://github.com/buddhikernel/buddhi-review/commit/ca6bf95ad96bda64b3df322ce35f82952b38dcc7))
-* **upsell:** offer /review-pr setup alongside the upgrade nudge ([#55](https://github.com/buddhikernel/buddhi-review/issues/55)) ([5bae01b](https://github.com/buddhikernel/buddhi-review/commit/5bae01bd0a8197a5ac35391ab8a0360da6588c25))
 
 
 ### Bug Fixes

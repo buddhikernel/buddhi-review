@@ -30,12 +30,11 @@ python tools/publish_gate.py publish --check
 
 ## Invariants to preserve
 
-These hold the line between the free skill and anything paid; a change that breaks one
-will be sent back:
+These hold the line on what the free skill is; a change that breaks one will be sent
+back:
 
-- **No license / lease / activation logic in the package code.** The free skill never
-  checks an entitlement; it always runs. Keep it that way, and never add code that
-  gates a feature behind a key or a remote check.
+- **No feature gating in the package code.** The free skill always runs; never add code
+  that gates a feature behind a key or a remote check.
 - **The two reserved kernel cells stay as interfaces.** The out-of-band resolution
   seam delegates to an injected hook only (it never autonomously detects, reconciles,
   or skips a resolution), and the conditioning stage is an identity pass-through (it

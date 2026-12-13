@@ -90,7 +90,6 @@ def test_wizard_source_stays_publish_clean_after_f4():
     """The F4 wire-up code itself adds no paid/private string to the wizard source."""
     text = Path(wizard.__file__).read_text(encoding="utf-8")
     assert g.scan_paid_and_publish(text) == []
-    assert g.scan_entitlement(text) == []
 
 
 # ── _detect_ci_command — read-only stack detection ──────────────────────────────────

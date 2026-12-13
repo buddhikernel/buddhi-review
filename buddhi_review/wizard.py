@@ -2,17 +2,13 @@
 
 Walks the user through the free configuration surface and writes
 ``~/.config/buddhi/config.yaml`` (the path :mod:`buddhi_review.config`
-reads). The ordered flow mirrors the reference wizard, with the two budget /
-monitoring steps shown as single-line locked upgrade teasers (they persist
-nothing):
+reads). The ordered flow mirrors the reference wizard:
 
   1. Tooling doctor      — Claude CLI, ``gh`` ≥ 2.87 + auth, reachable model tiers
   2. Plan selection      — drives ``plan_profiles.yml`` role→model resolution
   3. Repo binding        — infer ``owner/repo`` + toplevel from ``git remote``
-  4. Provider budgets    — locked teaser (paid); persists nothing
-  5. Reviewer fleet      — multi-select + validate each + capture ``auto_on_open``
-  6. Live monitoring     — locked teaser (paid); persists nothing
-  7. Summary + done      — read-back + the launch hint
+  4. Reviewer fleet      — multi-select + validate each + capture ``auto_on_open``
+  5. Summary + done      — read-back + the launch hint
 
 Only the free keys are persisted: ``plan``, ``repo``, ``cwd``,
 ``active_reviewers``, ``auto_on_open``, ``notifications: console``. A shell-rc
@@ -57,7 +53,7 @@ except ImportError:  # pragma: no cover
     yaml = None  # type: ignore[assignment]
 
 from buddhi_review import (config, detectors, managed_files, merge, plan_profile,
-                           pro_trial, setup_launcher, shell_env, upsell)
+                           setup_launcher, shell_env)
 from buddhi_review.transparency import _colour_enabled
 
 _GH_MIN = (2, 87)
@@ -74,20 +70,6 @@ _LABEL_ADD_BACKOFF_S = merge.LABEL_ADD_BACKOFF_S
 # URL (seen with some `gh` versions/output modes) — NOT a resolvable PR ref, so
 # `_attach_ready_for_ci` must recognize and skip it rather than feed it to `gh pr edit`.
 _NO_PR_REF = "(PR opened)"
-
-# Each locked teaser is a single-line, single-BENEFIT contextual upgrade nudge
-# (exec-plan §E: one of the sanctioned paid-reference surfaces in OSS, not the
-# only one — cli.py's unclaimed-command notice is its sibling — a benefit,
-# NEVER a paid product name or mechanism enumeration), suppressible with
-# BUDDHI_NO_UPSELL. The paid web work-tracking surface is deliberately NOT
-# named or advertised here (it may be cut).
-_BUDGETS_TEASER = "Budget controls — paid tier"
-_MONITORING_TEASER = "Live run monitoring — paid tier"
-# The first-run Pro trial offer (§E.9(a)) — a single benefit-led line + a
-# default-YES prompt shown at the end of a successful setup. Its wording, and the
-# whole trial step behind it, live in the scoped pro_trial module, which owns every
-# line of the acquisition paths. Suppressible via BUDDHI_NO_UPSELL.
-_PRO_TRIAL_OFFER = pro_trial.OFFER_ROW
 
 # A one-line static note (NOT a live usage read) about the Claude review workflow's
 # GitHub Actions cost.
@@ -123,14 +105,6 @@ class _Palette:
         else:
             self.RESET = self.BOLD = self.DIM = ""
             self.CYAN = self.GREEN = self.RED = self.YELLOW = self.GREY = ""
-
-
-def _upsell_suppressed() -> bool:
-    """``BUDDHI_NO_UPSELL`` truthy → suppress the locked-teaser upgrade nudges
-    (honours the OSS upsell-suppression contract). Default: teasers render. The
-    check lives in ``upsell`` so the wizard teasers and the in-run nudge share one
-    suppression switch."""
-    return upsell.upsell_suppressed()
 
 
 def _ask_global_default() -> bool:
@@ -536,13 +510,6 @@ def _note(text: str, pal: _Palette, stream) -> None:
 
 def _kv(label: str, value: str, pal: _Palette, stream) -> None:
     print(f"  {label:<18} {pal.BOLD}{value}{pal.RESET}", file=stream)
-
-
-def _teaser(text: str, pal: _Palette, stream) -> None:
-    """Render a single-line locked upgrade teaser (suppressed by BUDDHI_NO_UPSELL)."""
-    if _upsell_suppressed():
-        return
-    print(f"  {pal.GREY}🔒 {text}{pal.RESET}", file=stream)
 
 
 # ── Subprocess seam ──────────────────────────────────────────────────────────────
@@ -953,12 +920,6 @@ def step_repo(preset_repo: Optional[str], *, run, pal, stream, input_fn=input) -
     else:
         _row("info", "No repo bound — it is inferred at runtime from the cwd's git remote", pal, stream)
     return repo, cwd
-
-
-def step_budgets_locked(*, pal, stream) -> None:
-    """Step 4 — provider budgets (paid). A locked teaser; persists nothing."""
-    _panel("Step 4 — Provider budgets", [], pal, stream)
-    _teaser(_BUDGETS_TEASER, pal, stream)
 
 
 def _probe_claude_workflow(repo: Optional[str], run) -> Tuple[bool, str]:
@@ -2606,12 +2567,6 @@ def step_reviewers(repo: Optional[str], cwd: Optional[str], doctor: Dict[str, An
     return confirmed, auto_on_open
 
 
-def step_monitoring_locked(*, pal, stream) -> None:
-    """Step 6 — live monitoring (paid). A locked teaser; persists nothing."""
-    _panel("Step 6 — Live monitoring", [], pal, stream)
-    _teaser(_MONITORING_TEASER, pal, stream)
-
-
 # ── Per-repo confirmation steps (auto_merge · label-gated CI · global default) ─────
 
 def step_repo_auto_merge(repo: str, current_default: bool, *, pal, stream,
@@ -2783,9 +2738,8 @@ def step_summary(plan: str, repo: Optional[str], reviewers: Sequence[str],
 
 
 def step_done(path: Path, *, pal, stream) -> None:
-    """Step 7b — done + launch hint. The Pro trial offer is a SEPARATE interactive
-    step (:func:`step_pro_trial`) run after this by :func:`run`, so the done panel
-    stays non-interactive and prints identically on a TTY or a pipe."""
+    """Step 7b — done + launch hint. The done panel is non-interactive and prints
+    identically on a TTY or a pipe."""
     _panel("Step 7 — Done", [
         f"Config written : {path}",
         "Re-run setup   : /review-pr setup",
@@ -2806,56 +2760,6 @@ def _never_echoing_getpass(prompt: str) -> str:
             return getpass.getpass(prompt)
     except Exception:
         return ""
-
-
-def _acquisition_ui(*, pal, stream, input_fn=input,
-                    getpass_fn: Optional[Callable] = None) -> "pro_trial.Ui":
-    """The terminal the Pro acquisition paths (:mod:`pro_trial`) talk through: the
-    wizard's own rows, its yes/no control, and its hidden, wrapped-paste-safe reader
-    for every code that must not reach the scrollback — with no line of its own before
-    the prompt (every line these paths show is approved wording), and never an echoing
-    fallback."""
-    hidden = getpass_fn or _never_echoing_getpass
-    return pro_trial.Ui(
-        row=lambda kind, text: _row(kind, text, pal, stream),
-        ask=lambda prompt: input_fn(f"  {prompt}"),
-        ask_hidden=lambda prompt: _read_pasted_secret(f"  {prompt}", hidden, preface=False),
-        yes_no=lambda question, default: _ask_yes_no(question, default=default,
-                                                     input_fn=input_fn, stream=stream, pal=pal),
-        interactive=_streams_are_tty())
-
-
-def _streams_are_tty() -> bool:
-    """Whether stdin and stdout are both terminals — the acquisition paths' eligibility,
-    deliberately independent of :func:`_is_tty`'s POSIX raw-input check (termios / tty),
-    so a native Windows terminal is not refused. Their controls already fall back there:
-    yes/no to a text prompt, the hidden reader to a non-echoing ``getpass``."""
-    try:
-        return sys.stdin.isatty() and sys.stdout.isatty()
-    except (ValueError, OSError, AttributeError):
-        return False
-
-
-def step_pro_trial(_repo: Optional[str], *, pal, stream, input_fn=input,
-                   getpass_fn: Optional[Callable] = None,
-                   release: Optional["pro_trial.ReleaseCheck"] = None) -> bool:
-    """Step 7c — the first-run Pro trial offer (§E.9(a): the one sanctioned conversion
-    moment): a single benefit-led line + a default-YES prompt, shown only on an
-    interactive run where Pro is not already active and the upsell suppression /
-    durable-dismiss / frequency conventions permit it. Decline is one keypress and
-    leaves the locked teaser rows exactly as they are. The offer and the whole trial
-    behind it are :func:`pro_trial.trial_step`; this function only hands it the
-    terminal.
-
-    The offer is shown only once the paid release is published with a wheel for this
-    interpreter (``release``, the run's :class:`pro_trial.ReleaseCheck`, started early
-    by :func:`run`; one is made there when not given). Until then the step is silent,
-    like the off-TTY and capped paths, and the offer counters are left untouched.
-    Returns True when the user stopped setup with Ctrl-C in the step."""
-    if not _streams_are_tty():
-        return False
-    ui = _acquisition_ui(pal=pal, stream=stream, input_fn=input_fn, getpass_fn=getpass_fn)
-    return pro_trial.trial_step(ui, release=release)
 
 
 def _offer_first_review(repo: Optional[str], *, pal, stream, input_fn=input) -> None:
@@ -3088,16 +2992,6 @@ def run(*, argv: Optional[Sequence[str]] = None, config_path: Optional[Path] = N
         i = args.index("--repo")
         if i + 1 < len(args):
             preset_repo = args[i + 1]
-    # `setup --buy` / `--activate` / `--recover`: one Pro path each, then done — the
-    # wizard's own steps do not run.
-    acquire = {"--buy": pro_trial.run_buy, "--activate": pro_trial.run_activate,
-               "--recover": pro_trial.run_recover}
-    path = next((acquire[a] for a in args if a in acquire), None)
-    if path is not None and not preset_repo:
-        print(f"{pal.BOLD}buddhi-review setup{pal.RESET}", file=stream)
-        return path(_acquisition_ui(pal=pal, stream=stream, input_fn=input_fn,
-                                    getpass_fn=getpass_fn))
-
     try:
         # `setup --repo <owner/repo>` → the lightweight per-repo confirm mode (parity
         # with the reference wizard); the no-arg path runs the full wizard below.
@@ -3110,26 +3004,9 @@ def run(*, argv: Optional[Sequence[str]] = None, config_path: Optional[Path] = N
                 multi_select=multi_select, single_select=single_select, input_fn=input_fn)
 
         print(f"{pal.BOLD}buddhi-review setup{pal.RESET}", file=stream)
-        # The trial offer at the end, and anything an earlier Pro setup left to finish,
-        # wait on whether the paid release is published. Ask now, on a background
-        # thread, so the answer is in hand by the done panel instead of costing up to
-        # 8 s of silence after it — and only when it is needed at all: with nothing
-        # held, and off a TTY or for a suppressed, declined, capped or already-Pro user,
-        # the route is never contacted. One answer serves the whole run.
-        held = pro_trial.has_held_work()
-        release = (pro_trial.ReleaseCheck().start()
-                   if held or (_streams_are_tty() and pro_trial.offer_allowed(now=None)) else None)
-        if held:
-            # Build rule 2's order: a held recovery code, a held --buy code, then an
-            # install whose key is already in ~/.netrc — before the wizard's own steps.
-            pro_trial.finish_held_work(
-                _acquisition_ui(pal=pal, stream=stream, input_fn=input_fn,
-                                getpass_fn=getpass_fn), release=release)
-
         doctor = step_doctor(run=run, which=which, pal=pal, stream=stream)
         plan = step_plan(doctor, pal=pal, stream=stream, single_select=single_select, input_fn=input_fn)
         repo, cwd = step_repo(preset_repo, run=run, pal=pal, stream=stream, input_fn=input_fn)
-        step_budgets_locked(pal=pal, stream=stream)  # paid teaser
         # Same deferral as the per-repo confirm: an update PR opened here is labeled
         # only after the label-gated-CI step below answers the opt-in question.
         pending_ci_prs: List[str] = []
@@ -3137,7 +3014,6 @@ def run(*, argv: Optional[Sequence[str]] = None, config_path: Optional[Path] = N
             repo, cwd, doctor, run=run, spawn_command=spawn_command, getpass_fn=getpass_fn,
             pal=pal, stream=stream, multi_select=multi_select, single_select=single_select,
             input_fn=input_fn, cfg_path=cfg_path, pending_ci_prs=pending_ci_prs)
-        step_monitoring_locked(pal=pal, stream=stream)  # paid teaser
 
         existing = config.load_config(cfg_path) if cfg_path.exists() else {}
         # Per-repo confirmation for the bound repo: ask the auto-merge + label-gated
@@ -3203,9 +3079,7 @@ def run(*, argv: Optional[Sequence[str]] = None, config_path: Optional[Path] = N
                      auto_merge=repo_auto_merge, label_gated_ci=repo_label_gated_ci)
         if ok:
             step_done(cfg_path, pal=pal, stream=stream)
-            if not step_pro_trial(repo, pal=pal, stream=stream, input_fn=input_fn,
-                                  getpass_fn=getpass_fn, release=release):
-                _offer_first_review(repo, pal=pal, stream=stream, input_fn=input_fn)
+            _offer_first_review(repo, pal=pal, stream=stream, input_fn=input_fn)
             return 0
         _row("bad", f"Could not write {cfg_path} — check the path's permissions, or "
                     f"whether another process holds the config lock", pal, stream)
@@ -3217,6 +3091,6 @@ def run(*, argv: Optional[Sequence[str]] = None, config_path: Optional[Path] = N
 
 def _default_getpass(prompt: str) -> str:
     """The reader every secret prompt falls back to when the wizard's own hidden reader
-    cannot run — the Claude and GitHub tokens and every Pro setup code alike — so none
-    of them is ever read with echo on."""
+    cannot run — the Claude and GitHub tokens alike — so none of them is ever read
+    with echo on."""
     return _never_echoing_getpass(prompt)
