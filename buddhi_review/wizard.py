@@ -7,11 +7,8 @@ reads). The ordered flow mirrors the reference wizard:
   1. Tooling doctor      — Claude CLI, ``gh`` ≥ 2.87 + auth, reachable model tiers
   2. Plan selection      — drives ``plan_profiles.yml`` role→model resolution
   3. Repo binding        — infer ``owner/repo`` + toplevel from ``git remote``
-  5. Reviewer fleet      — multi-select + validate each + capture ``auto_on_open``
-  7. Summary + done      — read-back + the launch hint
-
-(The step numbers match the panel headings the wizard prints; steps 4 and 6 are
-not part of this wizard.)
+  4. Reviewer fleet      — multi-select + validate each + capture ``auto_on_open``
+  5. Summary + done      — read-back + the launch hint
 
 Only the free keys are persisted: ``plan``, ``repo``, ``cwd``,
 ``active_reviewers``, ``auto_on_open``, ``notifications: console``. A shell-rc
@@ -2445,7 +2442,7 @@ def step_reviewers(repo: Optional[str], cwd: Optional[str], doctor: Dict[str, An
                    cfg_path: Optional[Path] = None,
                    pending_ci_prs: Optional[List[str]] = None
                    ) -> Tuple[List[str], Dict[str, bool]]:
-    """Step 5 — reviewer fleet: multi-select, validate each, capture auto_on_open.
+    """Step 4 — reviewer fleet: multi-select, validate each, capture auto_on_open.
     ``seed`` (when given — e.g. the per-repo confirm mode passes the global default)
     is the set of reviewers to PRESELECT; ``None`` preselects all four (the full
     wizard's first-run default). ``cfg_path`` (the run's resolved config path) and
@@ -2454,7 +2451,7 @@ def step_reviewers(repo: Optional[str], cwd: Optional[str], doctor: Dict[str, An
     through to :func:`_offer_update_managed_file` and
     :func:`_offer_install_claude_workflow` — both open a PR the wizard just opened
     on the default branch, so both are exposed to the same unlabeled-CI risk."""
-    _panel("Step 5 — Reviewer fleet", [
+    _panel("Step 4 — Reviewer fleet", [
         "Enable only the reviewers you have set up on this repo.",
         "EVERY reviewer you enable must already have its vendor GitHub app + plan "
         "installed on this repo, with its trigger configured and working — otherwise "
@@ -2715,10 +2712,10 @@ def step_summary(plan: str, repo: Optional[str], reviewers: Sequence[str],
                  auto_on_open: Dict[str, bool], *, pal, stream,
                  auto_merge: Optional[bool] = None,
                  label_gated_ci: Optional[bool] = None) -> None:
-    """Step 7a — read-back. ``auto_merge`` / ``label_gated_ci`` are the bound repo's
+    """Step 5a — read-back. ``auto_merge`` / ``label_gated_ci`` are the bound repo's
     confirmed per-repo settings; each is shown only when supplied (the full wizard
     confirms a bound repo, so it passes them)."""
-    _panel("Step 7 — What's active", [], pal, stream)
+    _panel("Step 5 — What's active", [], pal, stream)
     _kv("Claude plan", plan, pal, stream)
     _kv("Repo", repo or "(inferred at runtime from the git remote)", pal, stream)
     _kv("Reviewers", ", ".join(reviewers) or "(none)", pal, stream)
@@ -2741,9 +2738,9 @@ def step_summary(plan: str, repo: Optional[str], reviewers: Sequence[str],
 
 
 def step_done(path: Path, *, pal, stream) -> None:
-    """Step 7b — done + launch hint. The done panel is non-interactive and prints
+    """Step 5b — done + launch hint. The done panel is non-interactive and prints
     identically on a TTY or a pipe."""
-    _panel("Step 7 — Done", [
+    _panel("Step 5 — Done", [
         f"Config written : {path}",
         "Re-run setup   : /review-pr setup",
         "Review a PR    : /review-pr <pr-number>   (omit to auto-select)",
