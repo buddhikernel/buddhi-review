@@ -4,7 +4,7 @@ claude-code-review.yml (managed-version 2) posts a github-actions[bot] marker
 comment when its Claude run died on a usage limit — a state that otherwise reads
 as plain reviewer silence and burns the full poll window. The free RoundDriver
 acts on ``type=rate_limited`` only (releases claude from the wait + a timed
-comeback once the reset passes); ``type=credits_exhausted`` is a paid-tier
+comeback once the reset passes); ``type=credits_exhausted`` is a billing-mode
 concept it logs and ignores.
 
 The most important guarantee is SAFETY: a rate-limited claude is RELEASED from

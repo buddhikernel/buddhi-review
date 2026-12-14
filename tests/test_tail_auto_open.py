@@ -137,7 +137,7 @@ def test_stdout_carries_log_path_plus_notice_relay_lines(harness):
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
     # stdout carries the machine-readable `log:` datum FIRST, then the S3 NOTICE:
-    # relay lines (the tier-neutral SKILL.md relays every NOTICE: line to chat).
+    # relay lines (the SKILL.md relays every NOTICE: line to chat).
     # Non-NOTICE decoration ("Cleared for takeoff", the follow hint) stays on stderr.
     assert lines[0] == f"log: {harness.log}"
     notices = [ln for ln in lines if ln.startswith("NOTICE: ")]
@@ -150,7 +150,7 @@ def test_stdout_carries_log_path_plus_notice_relay_lines(harness):
 
 
 def test_notice_lines_point_at_the_live_log(harness):
-    """The launcher emits `NOTICE: `-prefixed stdout lines that the tier-neutral
+    """The launcher emits `NOTICE: `-prefixed stdout lines that the
     SKILL.md relays verbatim — this engine's "where to watch" pointer is the local
     live log. Under the Darwin harness both the universal `tail` NOTICE and the
     macOS clickable `file://` NOTICE are present."""

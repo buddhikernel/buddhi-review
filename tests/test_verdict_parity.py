@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,9 @@ from buddhi_review.round_driver import (
     run_terminal_disposition,
 )
 from buddhi_review.seams import ConsoleEscalation
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import publish_gate as g  # noqa: E402
 
 _FIXTURE_DIR = Path(__file__).resolve().parent / "parity_fixtures"
 _FIXTURES = sorted(_FIXTURE_DIR.glob("*.json"))
@@ -77,35 +81,15 @@ _FINAL_TO_PARITY = {
     "escalated": "escalated",
 }
 
-# Publish-gate strings that must never ride a shipped fixture. The source-surface
-# OSS-purity guard (tests/test_oss_purity.py) scans buddhi_review/, tests/*.py and
-# the root/docs markdown but never these JSON fixtures, so this list MUST mirror
-# its terms (paid-product names + publish-gate strings) AND add the
-# fixture-specific company/token shapes. The drift-guard test below fails if
-# test_oss_purity ever grows a term this misses. (Matching here is SUBSTRING —
-# deliberately stricter than the word-boundary scanner, so e.g. "mono" also
-# rejects a fixture that says "monolith"; a fixture edit that trips gets a
-# human look rather than a silent pass.)
+# Strings that must never ride a shipped fixture. The restricted vocabulary (product
+# and internal names, author path / owner handle / registry) is held as digests by
+# tools/publish_gate.py, whose scanner the fixture guard below runs over every
+# fixture; it is NOT repeated here. This tuple adds only the fixture-specific
+# generic shapes: a home-directory prefix and credential-token prefixes (plus a
+# company name sourced from BUDDHI_TEST_COMPANY_NAME so the literal doesn't ship
+# in the public tree).
 _FORBIDDEN = (
-    # test_oss_purity._FORBIDDEN — paid/internal product + limitation surface.
-    "telegram", "autopilot", "cockpit", "self-heal",
-    "auto-rebase", "--implementer-session", "keep this session open",
-    "buddhi board", "work dashboard", "buddhi-board", "work-dashboard",
-    # FREE-3 widened paid module / reserved-cell identifiers (mirror publish_gate)
-    # + the private reference tree's internal label ("mono").
-    "dashboard_server", "telegram_status_bot", "bot_quota", "oob_resolution",
-    "review_loop", "dashboard_refresh", "app1", "app2", "oob", "mono",
-    "stage0", "stage-0",
-    # FREE-3 paid-monolith module + namespace surface (mirror _PAID_MODULE_NAMES).
-    "buddhi_pro", "buddhi-pro", "buddhikernel_pro", "buddhikernel-pro",
-    "dashboard_", "status_data", "status_ipc",
-    "usage_cli", "usage_snapshot", "claude_usage", "loop_ledger",
-    "parent_merge_watcher", "merge_conflict_resolver", "dispatch_bridge",
-    "run_multi_repo", "_admin_log", "spawn-team",
-    # test_oss_purity._PUBLISH_GATE — author path / owner handle / private registry / company handle.
-    "/users/manasvi", "/users/", "manasvi", "m-s-21", "project-registry", "snab",
-    # fixture-specific: credential-token shapes (company name sourced from
-    # BUDDHI_TEST_COMPANY_NAME env so the literal doesn't ship in the public tree).
+    "/users/",
     *([os.environ["BUDDHI_TEST_COMPANY_NAME"].lower()] if os.environ.get("BUDDHI_TEST_COMPANY_NAME") else []),
     "ghp_", "github_pat_",
 )
@@ -385,23 +369,14 @@ def test_fixtures_exist():
 
 @pytest.mark.parametrize("path", _FIXTURES, ids=lambda p: p.stem)
 def test_fixture_is_publish_clean(path):
-    """No author path, owner handle, private repo name, registry, paid-product
-    name, or token may ride a shipped fixture."""
-    lower = path.read_text(encoding="utf-8").lower()
+    """No author path, owner handle, private repo name, registry, restricted
+    product name, or token may ride a shipped fixture."""
+    text = path.read_text(encoding="utf-8")
+    assert g.scan_strict(text) == [], f"{path.name}: restricted string leaked"
+    assert g.scan_restricted(text) == [], f"{path.name}: restricted string leaked"
+    lower = text.lower()
     for term in _FORBIDDEN:
         assert term not in lower, f"{path.name}: publish-gate string '{term}' leaked"
-
-
-def test_fixture_guard_covers_the_whole_tree_oss_purity_list():
-    """The fixture guard must stay a SUPERSET of the whole-tree OSS-purity guard —
-    that guard never scans these JSON fixtures, so a term it knows but this list
-    forgets would let a paid-product name or author path reach the public repo
-    through a fixture edit unflagged."""
-    import test_oss_purity as ossp
-
-    required = {t.lower() for t in (*ossp._FORBIDDEN, *ossp._PUBLISH_GATE)}
-    missing = required - set(_FORBIDDEN)
-    assert not missing, f"fixture publish-clean guard is missing {missing}"
 
 
 @pytest.mark.parametrize("path", _FIXTURES, ids=lambda p: p.stem)

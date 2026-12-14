@@ -29,9 +29,9 @@ import publish_gate as g  # noqa: E402
 # ── Test doubles ──────────────────────────────────────────────────────────────────
 
 class ClaimingBackend:
-    """A backend that claims one or more non-free commands (the pro-wheel shape)."""
+    """A backend that claims one or more commands that are not built in (the installed-backend shape)."""
 
-    def __init__(self, *, commands=("review-batch",), active=True, priority=0,
+    def __init__(self, *, commands=("extra-cmd",), active=True, priority=0,
                  name="claimer", rec=None):
         self._commands = tuple(commands)
         self._active = active
@@ -63,7 +63,7 @@ class ClaimsButCannotRun:
         return True
 
     def claimed_commands(self):
-        return ("review-batch",)
+        return ("extra-cmd",)
 
     def run_review_loop(self, pr, repo, cwd, **opts):  # pragma: no cover
         return 0
@@ -77,7 +77,7 @@ class BoomOnActive:
         raise RuntimeError("boom")
 
     def claimed_commands(self):
-        return ("review-batch",)
+        return ("extra-cmd",)
 
     def run_command(self, name, argv):  # pragma: no cover
         return 0
@@ -113,9 +113,9 @@ _FREE = backends.FreeBackend
     (["--version"], (None, [])),
     (["-h"], (None, [])),
     (["--help"], (None, [])),
-    (["--help", "review-batch"], (None, [])),        # -h/--help/--version win
-    (["review-batch"], ("review-batch", [])),
-    (["review-batch", "--repo", "x"], ("review-batch", ["--repo", "x"])),
+    (["--help", "extra-cmd"], (None, [])),        # -h/--help/--version win
+    (["extra-cmd"], ("extra-cmd", [])),
+    (["extra-cmd", "--repo", "x"], ("extra-cmd", ["--repo", "x"])),
     (["review-pr", "7", "--rr"], ("review-pr", ["7", "--rr"])),  # known cmds split too
     (["bogus", "--a", "b", "c"], ("bogus", ["--a", "b", "c"])),
 ])
@@ -124,10 +124,10 @@ def test_split_command(argv, expected):
 
 
 def test_split_command_returns_a_fresh_trailing_list():
-    argv = ["review-batch", "--repo", "x"]
+    argv = ["extra-cmd", "--repo", "x"]
     _, trailing = cli._split_command(argv)
     trailing.append("mutated")
-    assert argv == ["review-batch", "--repo", "x"]  # caller's argv is not aliased
+    assert argv == ["extra-cmd", "--repo", "x"]  # caller's argv is not aliased
 
 
 # ── _known_commands: the single source of truth ────────────────────────────────────
@@ -135,61 +135,80 @@ def test_split_command_returns_a_fresh_trailing_list():
 def test_known_commands_reads_off_the_parser():
     known = cli._known_commands(cli.build_parser())
     assert {"self-check", "review-pr", "run-loop", "open-pr", "setup", "status"} <= known
-    assert "review-batch" not in known  # a pro-only command is NOT a free subcommand
+    assert "extra-cmd" not in known  # a backend-claimed command is NOT a built-in subcommand
+
+
+def test_no_builtin_subcommand_is_a_restricted_name():
+    """No registered subcommand may carry a restricted name (this includes the
+    historical backend command, whose digest is in the publish gate's table); the
+    check is the gate's own substring scan over every registered name."""
+    known = cli._known_commands(cli.build_parser())
+    assert [c for c in sorted(known) if g.scan_strict(c)] == []
+
+
+def test_the_subcommand_check_fails_when_a_restricted_command_is_registered(monkeypatch):
+    """Self-test of the check above with a synthetic restricted name: registering it
+    on the parser makes the check fail (so the real check cannot pass vacuously)."""
+    monkeypatch.setattr(g, "_STRICT_RULES", g.Matcher.from_terms(substr=("zqsyn-cmd",)))
+    parser = cli.build_parser()
+    sub = next(a for a in parser._actions if getattr(a, "choices", None) and "setup" in a.choices)
+    sub.add_parser("zqsyn-cmd")
+    known = cli._known_commands(parser)
+    assert [c for c in sorted(known) if g.scan_strict(c)] == ["zqsyn-cmd"]
 
 
 # ── select_command_backend: claim + active + runnable ──────────────────────────────
 
 def test_select_returns_active_claimant():
     claimer = ClaimingBackend(active=True)
-    got = backends.select_command_backend("review-batch", backends=[claimer, _FREE()])
+    got = backends.select_command_backend("extra-cmd", backends=[claimer, _FREE()])
     assert got is claimer
 
 
 def test_select_skips_inactive_claimant():
     assert backends.select_command_backend(
-        "review-batch", backends=[ClaimingBackend(active=False), _FREE()]) is None
+        "extra-cmd", backends=[ClaimingBackend(active=False), _FREE()]) is None
 
 
 def test_select_none_when_free_only_claims_nothing():
     # FreeBackend has no claimed_commands hook at all → claims nothing.
-    assert backends.select_command_backend("review-batch", backends=[_FREE()]) is None
+    assert backends.select_command_backend("extra-cmd", backends=[_FREE()]) is None
 
 
 def test_select_none_when_command_not_claimed():
     claimer = ClaimingBackend(commands=("other-cmd",), active=True)
-    assert backends.select_command_backend("review-batch", backends=[claimer]) is None
+    assert backends.select_command_backend("extra-cmd", backends=[claimer]) is None
 
 
 def test_select_prefers_highest_priority_claimant():
     lo = ClaimingBackend(active=True, priority=1, name="lo")
     hi = ClaimingBackend(active=True, priority=50, name="hi")
-    assert backends.select_command_backend("review-batch", backends=[lo, hi]) is hi
+    assert backends.select_command_backend("extra-cmd", backends=[lo, hi]) is hi
 
 
 def test_select_rejects_claimant_without_run_command():
     # Claims + active but no run_command → treated as not claiming (never selected).
     assert backends.select_command_backend(
-        "review-batch", backends=[ClaimsButCannotRun()]) is None
+        "extra-cmd", backends=[ClaimsButCannotRun()]) is None
 
 
 def test_select_survives_a_backend_that_errors_on_is_active():
     claimer = ClaimingBackend(active=True, priority=1, name="ok")
-    got = backends.select_command_backend("review-batch", backends=[BoomOnActive(), claimer])
+    got = backends.select_command_backend("extra-cmd", backends=[BoomOnActive(), claimer])
     assert got is claimer  # the erroring one is skipped, the good one still wins
 
 
 def test_select_survives_a_backend_that_errors_on_claimed_commands():
     claimer = ClaimingBackend(active=True, priority=1, name="ok")
-    got = backends.select_command_backend("review-batch", backends=[BoomOnClaim(), claimer])
+    got = backends.select_command_backend("extra-cmd", backends=[BoomOnClaim(), claimer])
     assert got is claimer
 
 
 class RunsWhenInactive(ClaimingBackend):
     """Claims commands and runs some of them even while it is not active."""
 
-    def __init__(self, *, when_inactive=("seats",), **kw):
-        kw.setdefault("commands", ("seats", "review-batch"))
+    def __init__(self, *, when_inactive=("second-cmd",), **kw):
+        kw.setdefault("commands", ("second-cmd", "extra-cmd"))
         kw.setdefault("active", False)
         super().__init__(**kw)
         self._when_inactive = when_inactive
@@ -202,18 +221,18 @@ class RunsWhenInactive(ClaimingBackend):
 
 def test_an_inactive_claimant_runs_only_the_commands_it_runs_when_inactive():
     backend = RunsWhenInactive()
-    assert backends.select_command_backend("seats", backends=[_FREE(), backend]) is backend
-    assert backends.select_command_backend("review-batch", backends=[_FREE(), backend]) is None
+    assert backends.select_command_backend("second-cmd", backends=[_FREE(), backend]) is backend
+    assert backends.select_command_backend("extra-cmd", backends=[_FREE(), backend]) is None
 
 
 def test_a_command_run_when_inactive_must_also_be_claimed():
-    backend = RunsWhenInactive(commands=("review-batch",), when_inactive=("seats",))
-    assert backends.select_command_backend("seats", backends=[backend]) is None
+    backend = RunsWhenInactive(commands=("extra-cmd",), when_inactive=("second-cmd",))
+    assert backends.select_command_backend("second-cmd", backends=[backend]) is None
 
 
 def test_a_backend_that_errors_listing_inactive_commands_is_skipped():
     backend = RunsWhenInactive(when_inactive=RuntimeError("boom"))
-    assert backends.select_command_backend("seats", backends=[backend]) is None
+    assert backends.select_command_backend("second-cmd", backends=[backend]) is None
 
 
 class _RaisesOnLookup(RunsWhenInactive):
@@ -235,23 +254,23 @@ def test_a_backend_whose_hook_raises_on_lookup_is_skipped(hook):
     """Looking an optional hook up can raise (a property, a lazy import): that backend
     is skipped, and an active claimant beside it still runs the command."""
     broken = _RaisesOnLookup(hook, priority=100, name="broken")
-    active = ClaimingBackend(commands=("seats",), active=True, priority=1, name="active")
-    assert backends.select_command_backend("seats", backends=[active, broken]) is active
-    assert backends.select_command_backend("seats", backends=[broken]) is None
+    active = ClaimingBackend(commands=("second-cmd",), active=True, priority=1, name="active")
+    assert backends.select_command_backend("second-cmd", backends=[active, broken]) is active
+    assert backends.select_command_backend("second-cmd", backends=[broken]) is None
 
 
 def test_an_active_claimant_comes_before_an_inactive_one():
     inactive = RunsWhenInactive(priority=100, name="inactive")
-    active = ClaimingBackend(commands=("seats",), active=True, priority=1, name="active")
-    assert backends.select_command_backend("seats", backends=[inactive, active]) is active
+    active = ClaimingBackend(commands=("second-cmd",), active=True, priority=1, name="active")
+    assert backends.select_command_backend("second-cmd", backends=[inactive, active]) is active
 
 
 def test_the_front_door_runs_a_command_an_inactive_backend_runs_when_inactive(capsys):
     rec = []
     backend = RunsWhenInactive(rec=rec)
-    assert cli._dispatch_unclaimed_command("seats", ["release", "2"],
+    assert cli._dispatch_unclaimed_command("second-cmd", ["release", "2"],
                                            backends=[_FREE(), backend]) == 0
-    assert rec == [("seats", ["release", "2"])] and capsys.readouterr().err == ""
+    assert rec == [("second-cmd", ["release", "2"])] and capsys.readouterr().err == ""
 
 
 # ── _dispatch_unclaimed_command: forward vs notice ─────────────────────────────────
@@ -260,35 +279,35 @@ def test_active_claimant_gets_the_trailing_argv_verbatim():
     rec = []
     claimer = ClaimingBackend(active=True, rec=rec)
     trailing = ["--repo", "o/r", "--dry-run", "positional"]
-    rc = cli._dispatch_unclaimed_command("review-batch", trailing, backends=[claimer, _FREE()])
+    rc = cli._dispatch_unclaimed_command("extra-cmd", trailing, backends=[claimer, _FREE()])
     assert rc == 0
-    assert rec == [("review-batch", ["--repo", "o/r", "--dry-run", "positional"])]
+    assert rec == [("extra-cmd", ["--repo", "o/r", "--dry-run", "positional"])]
 
 
 def test_no_claimant_prints_notice_and_exits_2():
     buf = io.StringIO()
-    rc = cli._dispatch_unclaimed_command("review-batch", ["--repo", "x"],
+    rc = cli._dispatch_unclaimed_command("extra-cmd", ["--repo", "x"],
                                          backends=[_FREE()], stream=buf)
     assert rc == 2
     out = buf.getvalue()
-    assert out.rstrip("\n") == cli._UNCLAIMED_COMMAND_NOTICE.format(command="review-batch")
-    assert "review-batch" in out
+    assert out.rstrip("\n") == cli._UNCLAIMED_COMMAND_NOTICE.format(command="extra-cmd")
+    assert "extra-cmd" in out
 
 
 def test_inactive_backend_falls_through_to_the_notice():
     buf = io.StringIO()
-    rc = cli._dispatch_unclaimed_command("review-batch", [],
+    rc = cli._dispatch_unclaimed_command("extra-cmd", [],
                                          backends=[ClaimingBackend(active=False)], stream=buf)
     assert rc == 2
     assert "is not a command" in buf.getvalue()
 
 
 def test_notice_echoes_a_typod_command_verbatim():
-    # The free tree ships no paid-command list, so a typo and a lapsed command are
-    # indistinguishable; the notice must echo whatever was typed, not a fixed name.
+    # The built-in CLI ships no list of backend commands, so a typo and an unavailable
+    # command are indistinguishable; the notice must echo whatever was typed, not a fixed name.
     buf = io.StringIO()
-    cli._dispatch_unclaimed_command("reveiw-batch", [], backends=[_FREE()], stream=buf)
-    assert "'reveiw-batch'" in buf.getvalue()
+    cli._dispatch_unclaimed_command("extra-cmdd", [], backends=[_FREE()], stream=buf)
+    assert "'extra-cmdd'" in buf.getvalue()
 
 
 def test_claimant_run_command_exception_does_not_crash_the_cli():
@@ -299,11 +318,11 @@ def test_claimant_run_command_exception_does_not_crash_the_cli():
             raise RuntimeError("kaboom")
 
     buf = io.StringIO()
-    rc = cli._dispatch_unclaimed_command("review-batch", [], backends=[BoomOnRun()], stream=buf)
+    rc = cli._dispatch_unclaimed_command("extra-cmd", [], backends=[BoomOnRun()], stream=buf)
     assert rc != 0
     assert rc != 2  # distinct from the no-claimant notice path
     out = buf.getvalue()
-    assert "review-batch" in out
+    assert "extra-cmd" in out
     assert "kaboom" in out
 
 
@@ -313,17 +332,17 @@ def test_main_routes_unknown_command_to_active_claimant(monkeypatch):
     rec = []
     claimer = ClaimingBackend(active=True, priority=100, rec=rec)
     monkeypatch.setattr(backends, "discover_backends", lambda **k: [claimer, _FREE()])
-    rc = cli.main(["review-batch", "extra", "--flag", "val"])
+    rc = cli.main(["extra-cmd", "extra", "--flag", "val"])
     assert rc == 0
-    assert rec == [("review-batch", ["extra", "--flag", "val"])]
+    assert rec == [("extra-cmd", ["extra", "--flag", "val"])]
 
 
 def test_main_unknown_command_no_backend_prints_notice(monkeypatch, capsys):
     monkeypatch.setattr(backends, "discover_backends", lambda **k: [_FREE()])
-    rc = cli.main(["review-batch", "--repo", "x"])
+    rc = cli.main(["extra-cmd", "--repo", "x"])
     assert rc == 2
     err = capsys.readouterr().err
-    assert err.rstrip("\n") == cli._UNCLAIMED_COMMAND_NOTICE.format(command="review-batch")
+    assert err.rstrip("\n") == cli._UNCLAIMED_COMMAND_NOTICE.format(command="extra-cmd")
 
 
 def test_main_known_command_never_reaches_the_fallback(monkeypatch):
@@ -356,18 +375,23 @@ def test_main_version_defers_to_argparse_not_the_fallback(monkeypatch):
 # ── The notice passes the publish gate (vocabulary assertion) ──────────────────────
 
 def test_notice_text_is_publish_clean():
-    rendered = cli._UNCLAIMED_COMMAND_NOTICE.format(command="review-batch")
-    assert g.scan_paid_and_publish(rendered) == [], rendered
+    rendered = cli._UNCLAIMED_COMMAND_NOTICE.format(command="extra-cmd")
+    assert g.scan_restricted(rendered) == [], rendered
+    assert g.scan_entitlement(rendered) == [], rendered
 
 
 def test_notice_hardcodes_no_command_name():
     # The template carries only the {command} placeholder — the OSS tree ships no
-    # paid command name (echoing only the runtime string keeps §E's no-enumeration
+    # backend command name (echoing only the runtime string keeps §E's no-enumeration
     # rule intact).
     assert "{command}" in cli._UNCLAIMED_COMMAND_NOTICE
-    assert "review-batch" not in cli._UNCLAIMED_COMMAND_NOTICE
+    assert "extra-cmd" not in cli._UNCLAIMED_COMMAND_NOTICE
+    # The historical backend command name is in the publish gate's table (as a
+    # digest), so the substring scan of the template covers it.
+    assert g.scan_strict(cli._UNCLAIMED_COMMAND_NOTICE) == []
 
 
 def test_cli_module_source_is_publish_clean():
     src = Path(cli.__file__).read_text(encoding="utf-8")
-    assert g.scan_paid_and_publish(src) == []
+    assert g.scan_restricted(src) == []
+    assert g.scan_entitlement(src) == []

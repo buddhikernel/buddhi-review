@@ -1,10 +1,15 @@
 """shell_env.py — the sanctioned shell-rc secret writer (GH_TOKEN escape hatch)."""
 import os
 import stat
+import sys
+from pathlib import Path
 
 import pytest
 
 from buddhi_review import shell_env
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import publish_gate as g  # noqa: E402
 
 
 def test_format_export_posix_and_fish():
@@ -96,12 +101,14 @@ def test_managed_block_does_not_capture_gh_token_siblings(tmp_path):
     assert "export GH_TOKEN_BACKUP=keepme" in rc.read_text(encoding="utf-8")
 
 
-def test_no_paid_secret_names_in_source():
-    """OSS purity: the free shell_env must not reference Telegram/billing secrets
-    (those are paid surface). Only GH_TOKEN is managed."""
+def test_no_restricted_secret_names_in_source():
+    """OSS purity: the free shell_env must not reference restricted or billing
+    secrets (the restricted vocabulary is held as digests by the publish gate,
+    which scans the source). Only GH_TOKEN is managed."""
     src = (shell_env.__file__)
     with open(src, encoding="utf-8") as f:
         text = f.read()
-    for forbidden in ("TELEGRAM", "BILLING", "GEMINI_API_KEY"):
+    assert g.scan_restricted(text) == []
+    for forbidden in ("BILLING", "GEMINI_API_KEY"):
         assert forbidden not in text, f"{forbidden} leaked into free shell_env"
     assert shell_env.WRITE_ORDER == ("GH_TOKEN",)

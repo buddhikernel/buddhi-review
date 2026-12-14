@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 
 from buddhi_review.classify import LABELS, build_prompt
+from digest_words import entry, found_substring
 from buddhi_review.policy import ESCALATION_CRITERIA
 
 # The classifier acts on a comment in one of two ways the criteria must keep
@@ -171,20 +172,37 @@ def test_no_context_keeps_the_bare_comment_fence():
     assert "[diff hunk]" not in prompt
 
 
-# ── Guards: this is the hands-on escalation quality ONLY — no dial, no tier talk ──
+# ── Guards: this is the single review-time escalation quality ONLY ──────────────
+# The words these guards reject are held as SHA-256 entries (tests/digest_words.py),
+# matched as substrings (so ``term_mode`` or ``term-backend`` is caught), and this
+# file does not spell them.
 
-def test_no_autopilot_dial_or_autonomy_level_leaks_in():
-    # The autonomy dial and every level above hands-on are out of scope here.
-    blob = (ESCALATION_CRITERIA + build_prompt("x")).lower()
-    for forbidden in ("autopilot", "autonomy level", "hands-on", "cautious",
-                      "balanced", "full-autopilot", "calibration"):
-        assert forbidden not in blob, f"unexpected dial wording: {forbidden!r}"
+_DIAL_ENTRIES = (
+    "9:06a8d99fc6930dbf638ca0330c53a435b63c9541957cf9b7a237c336916c5f81",
+    "14:979e5b96c5803fef1a851344e6fce3ce4b1b5dce8e05939eced150646e7965b6",
+    "8:5a7c0000c9c5fe5096268a9cf9c2555922a787d86bf018f8ab4a1ed1374cd5df",
+    "8:7f0c68cb87de6c2a8536ca9887b3a1297061f9e1a5f66f6264de35e1086d027a",
+    "8:c0905088ba5b80677849d4824f21b8b075ab49c6a7f58b5b84815ccd69f3b0a5",
+    "14:ddc726b7a5bc388fbc31792737a72eeee9c94fdea1bceaf595056db4dbc94e9d",
+    "11:e152337e4e85aa3e81482f0ce329aec7bfad531413fe53fef84f1f0d4165caee",
+)
+_COMPARISON_ENTRIES = (
+    "7:7fef9479c8bc5a3c86891cb82969cbf2ffc73c7350366c82286345d8292eebf5",
+    "4:268ad70eb5bc4737a2ae28162cbca30118cc94520e49ef1ac5f72c85d3f2caa9",
+    "7:870dc23d21836b97b58a7753922edc8512764e83c02586f3d8f14c11f760550b",
+    "9:f2969201caf1338bd214f86784940b98b1b6b65794c217791acca1a58960b2a0",
+    "8:12285f4a817fb42ceb4c3dfa6a0d4e3c1a7f3ba95e2dffc6c15e4eb42700fc68",
+)
 
 
-def test_no_tier_comparison_wording():
-    low = ESCALATION_CRITERIA.lower()
-    for forbidden in ("upgrade", "paid", "premium", "free tier", "pro tier"):
-        assert forbidden not in low, f"unexpected tier wording: {forbidden!r}"
+def test_no_autonomy_setting_wording_leaks_in():
+    # No autonomy-setting wording belongs in the criteria or the prompt.
+    blob = ESCALATION_CRITERIA + build_prompt("x")
+    assert found_substring(blob, _DIAL_ENTRIES) == []
+
+
+def test_no_comparison_wording():
+    assert found_substring(ESCALATION_CRITERIA, _COMPARISON_ENTRIES) == []
 
 
 def test_criteria_invent_no_label_outside_the_six():
@@ -192,3 +210,15 @@ def test_criteria_invent_no_label_outside_the_six():
     # this catches an invented seventh category sneaking into the classifier.
     for token in re.findall(r"\b[A-Z]+_[A-Z_]+\b", ESCALATION_CRITERIA):
         assert token in LABELS, f"criteria names a non-label token: {token!r}"
+
+
+def test_the_guards_catch_a_banned_word_inside_a_longer_identifier():
+    """The old guards were plain substring checks; they must still catch a banned
+    word glued into an identifier. The sample is built from the entries' own words
+    only at run time by hashing, so this asserts the matcher, not the vocabulary."""
+    from digest_words import digest
+    probe = entry("zqprobe")
+    assert found_substring("a zqprobe_mode b", [probe]) == [probe]
+    assert found_substring("x zqprobe-backend", [probe]) == [probe]
+    assert found_substring("clean text", [probe]) == []
+    assert digest("zqprobe") in probe

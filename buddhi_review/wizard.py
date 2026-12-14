@@ -7,8 +7,11 @@ reads). The ordered flow mirrors the reference wizard:
   1. Tooling doctor      — Claude CLI, ``gh`` ≥ 2.87 + auth, reachable model tiers
   2. Plan selection      — drives ``plan_profiles.yml`` role→model resolution
   3. Repo binding        — infer ``owner/repo`` + toplevel from ``git remote``
-  4. Reviewer fleet      — multi-select + validate each + capture ``auto_on_open``
-  5. Summary + done      — read-back + the launch hint
+  5. Reviewer fleet      — multi-select + validate each + capture ``auto_on_open``
+  7. Summary + done      — read-back + the launch hint
+
+(The step numbers match the panel headings the wizard prints; steps 4 and 6 are
+not part of this wizard.)
 
 Only the free keys are persisted: ``plan``, ``repo``, ``cwd``,
 ``active_reviewers``, ``auto_on_open``, ``notifications: console``. A shell-rc
