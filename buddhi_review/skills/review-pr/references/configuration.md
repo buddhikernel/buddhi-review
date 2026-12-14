@@ -92,7 +92,7 @@ key) uses the per-bot defaults — `claude: false`, the three GitHub-App reviewe
 **Why it matters.** If your Copilot/Codex/etc. does NOT review on PR open in your
 org (e.g. org policy disables "review on PR opened", or you summon it manually),
 set `auto_on_open: false` so the loop summons it in round 1 instead of waiting for
-an auto-review that never comes. `/review-pr setup` (Step 5) asks this per
+an auto-review that never comes. `/review-pr setup` (Step 4) asks this per
 reviewer. See [`reviewer-setup.md`](reviewer-setup.md).
 
 ### When a reviewer posts nothing

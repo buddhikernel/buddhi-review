@@ -11,12 +11,12 @@ other:
    **every** reviewer, whether or not it auto-comments on PR open.
 2. **Auto-on-open (per bot).** Whether a *configured* reviewer actually posts a
    review the moment a PR opens is a **separate** fact the loop cannot deduce from
-   "is it installed." You tell the loop this per bot via `auto_on_open` (Step 5 of
+   "is it installed." You tell the loop this per bot via `auto_on_open` (Step 4 of
    `/review-pr setup`). The loop then summons only the bots that need it in round 1
    — see ["Round-1 summoning"](#round-1-summoning--auto_on_open) below.
 
 Enable only the reviewers you have — the rest are subtracted everywhere (no
-trigger comments fired into a void, no dead waits). `/review-pr setup` (Step 5)
+trigger comments fired into a void, no dead waits). `/review-pr setup` (Step 4)
 validates each one's reachability and persists the working set as
 `active_reviewers` (+ the per-bot `auto_on_open` map) in
 `~/.config/buddhi/config.yaml`.

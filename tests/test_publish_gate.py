@@ -413,8 +413,8 @@ def _composed_probe(mode, length):
 
 @pytest.mark.parametrize("entry", sorted(_NAMESPACE_ENTRIES))
 def test_a_former_namespace_spelling_is_found_in_the_raw_text_too(entry, monkeypatch):
-    """The fixture the pre-flight found: a plain substring check on the raw text
-    rejected it, a scan of only the normalised text accepted it."""
+    """This fixture covers a spelling that a plain substring check on the raw text
+    rejects but a scan of only the normalised text accepts."""
     mode, length, digest = entry.split(":")
     _force_digest(monkeypatch, int(length), digest)
     text = _composed_probe(mode, int(length))
@@ -553,6 +553,23 @@ def test_entitlement_scanner_catches_logic_not_docs():
     assert g.scan_entitlement("git push --force-with-lease origin x") == []
     assert g.scan_entitlement("License :: OSI Approved :: MIT License") == []
     assert g.scan_entitlement("This package is mit-licensed.") == []
+
+
+@pytest.mark.parametrize("entry", sorted(g.ENTITLEMENT_ENTRIES))
+def test_entitlement_scanner_reports_every_shipped_check_symbol(entry, monkeypatch):
+    """Behaviour, one shipped entry at a time, on the default path: with no ``rules``
+    argument the scanner uses the shipped table, so a text that hashes to an entry is
+    reported (alone, and inside longer code). The table is fingerprinted above; this
+    fails if the default wiring stops reading it."""
+    mode, length, digest = entry.split(":")
+    assert mode == "substr"
+    _force_digest(monkeypatch, int(length), digest)
+    message = f"check-logic symbol (sha256:{digest[:12]})"
+    word = probe(mode, int(length))
+    assert g.scan_entitlement(word) == [message]
+    assert g.scan_entitlement(f"result = {word}(machine)\n") == [message]
+    assert g.scan_entitlement(f"import {word.upper()}") == [message]
+    assert g.scan_entitlement(f"from pkg import {word}_extra") == [message]
 
 
 def test_secret_token_shape_is_caught_and_redacted():
