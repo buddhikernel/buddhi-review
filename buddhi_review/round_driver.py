@@ -84,7 +84,7 @@ from buddhi_review import (
 from buddhi_review.actuators import ActionResult, FixDispatch, act_on_result
 from buddhi_review.actuators import _commented_line_from_hunk
 from buddhi_review.adapter import ReviewAdapter
-from buddhi_review.classify import DISCARD_LABELS
+from buddhi_review.classify import DISCARD_LABELS, REWRITE_LABELS
 from buddhi_review.config import (
     active_reviewers, auto_on_open, has_global_default, label_gated_ci,
     load_config, repo_entry,
@@ -771,8 +771,9 @@ def _genuine_review_shas_by_bot(top_level_reviews, inline_comments):
             # below, which fails closed (skip unless the state is APPROVED).
             body = ""
         state = (review.get("state") or "").upper()
-        # can't-review placeholder → never a review of this commit
-        if detectors.is_placeholder_review_body(body):
+        # a status table or can't-review placeholder → never a review of this commit
+        if (detectors.review_status((review.get("user") or {}).get("login", ""), body)
+                or detectors.is_placeholder_review_body(body)):
             continue
         # empty-body wrapper reviews are ambiguous (a reviewer posts one per inline
         # comment); require a real body OR an explicit APPROVED verdict, so the
@@ -942,6 +943,7 @@ class RoundDriver:
         resolve_thread: Optional[Callable[..., bool]] = None,
         reviews_fetch: Optional[Callable[..., Optional[List[dict]]]] = None,
         inline_fetch: Optional[Callable[..., Optional[List[dict]]]] = None,
+        issue_fetch: Optional[Callable[..., Optional[List[dict]]]] = None,
         gh_run: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], datetime] = _utcnow,
@@ -1017,6 +1019,7 @@ class RoundDriver:
         # drops. Each returns None on a gh failure so the gate fails CLOSED (blocks).
         self.reviews_fetch = reviews_fetch or gh_ingest.fetch_top_level_reviews
         self.inline_fetch = inline_fetch or gh_ingest.fetch_inline_comments
+        self.issue_fetch = issue_fetch or gh_ingest.fetch_issue_comments
         # commit_push's runner accepts both cwd= and timeout=, so one injected
         # fake covers every gh/git/test spawn the driver makes.
         self.gh_run = gh_run or commit_push._default_run
@@ -1296,6 +1299,19 @@ class RoundDriver:
         #   discriminator; the gate then setdefault-UNIONs these with the raw
         #   per-commit shas, exactly like the reference loop.
         self._clean_signal_head: Dict[str, str] = {}
+        # ── Reviews the loop asked for (status-table reviewers only) ──────────
+        # _asked: bot → {commit it was asked about: driver-clock time of the first
+        #   ask}. _status_tables: the status tables in the latest comment read —
+        #   kept out of the comments the loop acts on, since a table is never a
+        #   review. _waived_noted: commits whose timed exception was announced.
+        #   _review_still_running: the last merge gate blocked on a running review.
+        #   _status_table_seen: reviewers whose own table was read this run — they
+        #   are at work, so never reported as silent or not installed.
+        self._asked: Dict[str, Dict[str, float]] = {}
+        self._status_tables: List[Comment] = []
+        self._status_table_seen: Set[str] = set()
+        self._waived_noted: Set[str] = set()
+        self._review_still_running = False
         # _premerge_ci_red: set when the pre-merge CI gate failed at a clean exit
         #   (the label-gated poll went red/never-settled, OR the non-label
         #   mergeability gate saw a failing/never-settling check) — used so a
@@ -1635,7 +1651,7 @@ class RoundDriver:
         round 1 vs. expected to review on PR open). This is guidance, not a status
         cell — the round table already renders such a reviewer "No review posted 🔇"."""
         for bot in _canonical(expected):
-            if bot in self._silent_noted:
+            if bot in self._silent_noted or bot in self._status_table_seen:
                 continue
             if self._bot_state(bot).last_seen is not None:
                 continue  # responded this round → not silent
@@ -1719,6 +1735,8 @@ class RoundDriver:
             # The summon landed — so a later silence is the reviewer's, not a
             # failed request (never flag a bot we could not actually summon).
             self.requested_ever.add(bot)
+            if bot in detectors.STATUS_TABLE_READERS:
+                self._record_ask(bot, self._local_head_sha())
             if bot == "claude":
                 self._claude_trigger_failed = False  # a later success clears the flag
             return True
@@ -1727,6 +1745,44 @@ class RoundDriver:
             if bot == "claude":
                 self._claude_trigger_failed = True
             return False
+
+    # ------------------------------------------------- asked reviews in flight
+
+    def _record_ask(self, bot: str, sha: Optional[str]) -> None:
+        """Note that ``bot`` was asked to review ``sha``, keeping the first time."""
+        if sha:
+            self._asked.setdefault(bot, {}).setdefault(sha, self.clock())
+
+    def _binding_asks(self, head: Optional[str]) -> Dict[str, Dict[str, float]]:
+        """The asks that bind a merge of ``head``: those about it, or about a commit
+        at or after the last substantive head and before it — a later cosmetic push
+        does not release the review asked for on the fix."""
+        boundary = self._last_substantive_head
+        binding: Dict[str, Dict[str, float]] = {}
+        for bot, asks in self._asked.items():
+            for sha, at in asks.items():
+                if sha == head or (boundary and head and self._is_ancestor(boundary, sha)
+                                   and self._is_ancestor(sha, head)):
+                    binding.setdefault(bot, {})[sha] = at
+        return binding
+
+    def _running_reviews(self, posts: Iterable[Tuple[str, str]],
+                         asks: Dict[str, Dict[str, float]]
+                         ) -> Dict[str, Dict[str, float]]:
+        """The part of ``asks`` whose reviewer's own status table, among the
+        ``(login, body)`` ``posts``, says that review is still running."""
+        running: Dict[str, Dict[str, float]] = {}
+        for login, body in posts:
+            state = detectors.review_status(login, body)
+            if not state:
+                continue
+            bot, status, commit = state
+            if status != "running" or not commit:
+                continue
+            for sha, at in asks.get(bot, {}).items():
+                if sha.startswith(commit):
+                    running.setdefault(bot, {})[sha] = at
+        return running
 
     # ------------------------------------------------------------- quiescence
 
@@ -1747,7 +1803,14 @@ class RoundDriver:
         # A record marker read here, whoever wrote it, may stand for a hold.
         if any(protections.MARKER in (c.text or "") for c in comments):
             self._history_may_hold = True
-        fresh = [c for c in comments if c.id not in self.processed_ids]
+        # A status table is set aside here, so it is never a comment to act on, a
+        # sign-off, or a reviewer's response; only its status is read.
+        self._status_tables = [c for c in comments
+                               if detectors.review_status(c.source, c.text)]
+        self._status_table_seen.update(
+            detectors.review_status(c.source, c.text)[0] for c in self._status_tables)
+        fresh = [c for c in comments
+                 if c.id not in self.processed_ids and c not in self._status_tables]
         for c in fresh:
             self.processed_ids.add(c.id)
         return fresh
@@ -2346,6 +2409,7 @@ class RoundDriver:
         for b in preseen:
             self._bot_state(b).last_seen = round_start
         actionable: List[Comment] = []
+        asks: Optional[Dict[str, Dict[str, float]]] = None  # read once, when needed
         # Reset the round's new-comment record (feeds the between-rounds quota
         # re-check). Every comment the poll ingests this round lands here.
         self._round_new_comments = []
@@ -2391,13 +2455,21 @@ class RoundDriver:
                 reacted = False
             if fresh or reacted:
                 last_activity = now
-            if all(self._quiesced(b, now, round_start) for b in expected):
+            # A reviewer whose asked review is running is not quiet, however long
+            # it has said nothing: only the max-wait ceiling ends the round then.
+            running: Dict[str, Dict[str, float]] = {}
+            if self._status_tables:
+                if asks is None:
+                    asks = self._binding_asks(self._local_head_sha())
+                running = self._running_reviews(
+                    ((c.source, c.text) for c in self._status_tables), asks)
+            if not running and all(self._quiesced(b, now, round_start) for b in expected):
                 return actionable
             # The idle-timeout only bounds the round AFTER MIN_BOT_WAIT — a
             # never-seen bot (which now holds the round open) still gets its
             # minimum wait before an idle window can close the round out from
             # under it.
-            if ((now - round_start) >= self.times.min_bot_wait
+            if (not running and (now - round_start) >= self.times.min_bot_wait
                     and (now - last_activity) >= self.times.idle_timeout):
                 self.notice("round-wait", "idle timeout — closing the round", status="fallback")
                 return actionable
@@ -3034,7 +3106,8 @@ class RoundDriver:
         except (subprocess.SubprocessError, OSError, RuntimeError):
             return None
 
-    def _head_aware_merge_gate(self, clean_exit: bool, merged_head=None):
+    def _head_aware_merge_gate(self, clean_exit: bool, merged_head=None,
+                               check_running: bool = True):
         """Return ``(blocked, reason, merged_head)`` for the PR head.
 
         ``merged_head`` defaults to a fresh ``git rev-parse HEAD``; the post-gate
@@ -3049,7 +3122,10 @@ class RoundDriver:
         run-scoped sha-less clean-signal anchors. FAIL-CLOSED — if the local head,
         the boundary, or the review data is unavailable, it BLOCKS with a
         ``[gate-unverified]`` reason; it NEVER degrades to the weaker name-based
-        check a stale review would satisfy. The
+        check a stale review would satisfy. A head
+        that would pass is still blocked while a review the loop asked for is
+        running (:meth:`_running_review_block`; ``check_running=False`` answers the
+        "has it been reviewed" question alone). The
         name-based ``reviewed_ever`` only picks the reason string AFTER the block
         decision (no-reviewer vs unreviewed-head) — never grants a pass."""
         fleet = set(self._run_start_fleet)
@@ -3100,7 +3176,9 @@ class RoundDriver:
             clean_exit, fleet, shas, merged_head, self._last_substantive_head,
             self._is_ancestor)
         if not blocked:
-            return False, "", merged_head
+            reason = (self._running_review_block(fleet, shas, merged_head)
+                      if check_running else "")
+            return bool(reason), reason, merged_head
         if not (fleet & self._genuine_reviewers()):
             # No expected reviewer genuinely reviewed ANYTHING this run.
             reason = ("[no-reviewer-reviewed] None of the expected reviewers "
@@ -3120,6 +3198,64 @@ class RoundDriver:
                       "auto-merge — re-run with /review-pr <repo> --rr to re-request "
                       "a review of the current head, or review + merge by hand.")
         return True, reason, merged_head
+
+    def _running_review_block(self, fleet: Set[str], shas: Dict[str, Set[str]],
+                              merged_head: str) -> str:
+        """The reason not to merge a reviewed head because a review the loop asked
+        for is still running, else "". The PR's comments are read afresh; an
+        unreadable read blocks.
+
+        One timed exception, for Codex only: another reviewer of the fleet has
+        reviewed the head and the full max wait has passed since Codex was first
+        asked. It then stops blocking and is credited with nothing."""
+        self._review_still_running = False
+        asks = self._binding_asks(merged_head)
+        if not asks:
+            return ""
+        comments = self._fetch_issue_raw()
+        if comments is None:
+            return ("[gate-unverified] Could not read the PR's comments to see "
+                    "whether a requested review is still running. Blocking "
+                    "auto-merge (fail-closed) — re-run /review-pr <repo>, or review "
+                    "+ merge by hand.")
+        posts = [((c.get("user") or {}).get("login") or "", c.get("body"))
+                 for c in comments if isinstance(c, dict)]
+        self._status_table_seen.update(
+            state[0] for state in (detectors.review_status(*p) for p in posts) if state)
+        running = self._running_reviews(posts, asks)
+        codex = running.get("codex")
+        if codex:
+            peers = [p for p in _canonical(fleet - set(running))
+                     if not _head_reviewed_blocks_merge(
+                         True, {p}, shas, merged_head, self._last_substantive_head,
+                         self._is_ancestor)]
+            waited = self.clock() - max(codex.values())
+            if peers and waited >= self.times.max_wait_total:
+                del running["codex"]
+                short = ", ".join(sorted(sha[:7] for sha in codex))
+                if short not in self._waived_noted:
+                    self._waived_noted.add(short)
+                    print(f"[round] codex did not respond — the requested review of "
+                          f"{short} was still running after the full "
+                          f"{int(self.times.max_wait_total)}s wait, and {', '.join(peers)} "
+                          f"reviewed it; the ordinary merge gates decide")
+        if not running:
+            return ""
+        self._review_still_running = True
+        bot = sorted(running)[0]
+        sha = min(running[bot], key=running[bot].get)
+        return (f"[review-still-running] {bot}'s review of commit {sha[:7]} is still "
+                f"running — its own status table says so, and the loop asked for "
+                f"that review. Not merging over a review in progress — re-run "
+                f"/review-pr <repo> once it has posted (the loop reads it then), or "
+                f"review + merge manually.")
+
+    def _fetch_issue_raw(self) -> Optional[List[dict]]:
+        """Raw PR conversation comments for the gate, or None on failure."""
+        try:
+            return self.issue_fetch(self.pr, repo=self.repo, cwd=self.cwd)
+        except (subprocess.SubprocessError, OSError, RuntimeError):
+            return None
 
     def _polish_repo_key(self) -> Optional[str]:
         """The ``owner/repo`` :mod:`polish_state` keys its per-PR file on: ``self.repo``
@@ -3307,7 +3443,7 @@ class RoundDriver:
             failures.append("comments")
         for c in comments:
             bot = detectors.bot_for_login(c.source)
-            if bot is None:
+            if bot is None or detectors.review_status(c.source, c.text):
                 continue
             # updated_at-then-created_at (the same effective-stamp rule the errored
             # comeback and the preflight snapshot's newest map both use): an inline
@@ -3538,7 +3674,8 @@ class RoundDriver:
         fallback = self._fallback_candidates() - self._fallback_readmitted
         if not fallback:
             return set()
-        blocked, _, head = self._head_aware_merge_gate(clean_exit=True)
+        blocked, _, head = self._head_aware_merge_gate(clean_exit=True,
+                                                       check_running=False)
         if not blocked:
             return set()
         self._readmit(fallback)
@@ -4433,6 +4570,13 @@ class RoundDriver:
         # the PR is unknown-provenance ⇒ substantive), as does round 1's review head.
         self._process_start_head = self._local_head_sha()
         self._last_substantive_head = self._process_start_head
+        # A reviewer that reviews on open was asked about the starting head by the
+        # PR itself; a re-request run records its own asks when it summons.
+        if not (self.rr or self.rr_active):
+            for bot in sorted(self._run_start_fleet):
+                if (bot in detectors.STATUS_TABLE_READERS
+                        and auto_on_open(self.cfg, bot, self.repo)):
+                    self._record_ask(bot, self._process_start_head)
         # Preflight / restore signals are credited to the head reviewers could
         # see — a commit only this worktree has (a fixer's unpushed commit left
         # by an earlier run) never is.
@@ -4838,8 +4982,18 @@ class RoundDriver:
             if moved == "handback":
                 return self._handback("needs-human", round_no, rebase_skip=True)
             head_carried = moved == "carry"
+            # The cosmetic exemption also needs that no code fixer ran this round
+            # for a finding labelled other than COSMETIC, whatever became of it: a
+            # commit made while such a finding was dismissed, rejected or left
+            # unfixed is reviewed like a fix for it. The commit is still the loop's
+            # own (noted above); only the boundary moves.
+            left_unfixed = committed_changes and not carried_residue and any(
+                a.disposition == "fix" and a.final not in ("fixed", "deferred")
+                and r.classification.label != "COSMETIC"
+                and r.classification.label not in REWRITE_LABELS
+                for r, a in zip(results, round_actions))
             reask: Set[str] = set()
-            if carried_residue or head_carried:
+            if carried_residue or left_unfixed or head_carried:
                 if not self.expected_bots():
                     spoke = {detectors.bot_for_login(c.source) for c in actionable}
                     reask = self._fallback_candidates() & spoke
@@ -4852,6 +5006,10 @@ class RoundDriver:
                              "on disk")
                           + " — no reviewer has seen them, so this head needs its own "
                             "review"
+                          + (f"; re-asking {', '.join(sorted(reask))}" if reask else ""))
+                elif left_unfixed:
+                    print("[round] this round's commit was made while a real finding "
+                          "was dismissed or left unfixed, so it needs a review"
                           + (f"; re-asking {', '.join(sorted(reask))}" if reask else ""))
                 elif reask:
                     print(f"[round] re-asking {', '.join(sorted(reask))}")
@@ -4867,11 +5025,13 @@ class RoundDriver:
             # ── Substantive-progress gate ─────────────────────────────────────
             # Request another review round ONLY when this round produced real
             # substantive progress: at least one SUBSTANTIVE-labeled comment whose
-            # fix actually LANDED (final == "fixed") AND changed files. A cosmetic
-            # / PR-description / outdated / invalid-only round — or a substantive
-            # comment the fixer skipped, or a substantive fix that changed nothing
-            # — is a clean finish: the applied fixes were committed above, so exit
-            # clean without re-summoning anyone. (A verify-REJECT does NOT reach
+            # fix actually LANDED (final == "fixed") AND changed files — or when it
+            # pushed a commit while a code fixer had run for a real finding and not
+            # fixed it (``left_unfixed`` above). A cosmetic / PR-description /
+            # outdated / invalid-only round — or a substantive comment the fixer
+            # skipped with nothing pushed, or a substantive fix that changed
+            # nothing — is a clean finish: the applied fixes were committed above,
+            # so exit clean without re-summoning anyone. (A verify-REJECT does NOT reach
             # here as a clean finish: it escalated at the round-level gate above,
             # so an unanswered/stop REJECT already handed back or stopped the run.)
             # The file-change check reads the commit result when pushing
@@ -4908,12 +5068,12 @@ class RoundDriver:
             )
             take_substantive_round = (round_substantive and (
                 committed_changes or self._worktree_has_changes())) or carried_residue \
-                or head_carried
+                or left_unfixed or head_carried
             if take_substantive_round:
                 # F2: this round pushed a SUBSTANTIVE fix, or a commit that carried
-                # content no fixer of the round wrote, or the head holds a commit
-                # the loop did not make — the head
-                # now carries commits no reviewer has seen. Advance the head-aware
+                # content no fixer of the round wrote, or a commit made while a real
+                # finding went unfixed, or the head holds a commit the loop did not
+                # make — the head now carries commits no reviewer has seen. Advance the head-aware
                 # boundary so the gate requires a review at/after this head; only a
                 # cosmetic-only tail after it may ride an earlier reviewed head. Read
                 # from LOCAL git (None on failure → the gate blocks, fail-closed).
@@ -5453,6 +5613,8 @@ class RoundDriver:
             return "the pre-merge CI is red"
         if self._thread_gate_block_reason is not None:
             return self._thread_gate_block_reason
+        if self._review_still_running:
+            return "a requested review is still running"
         if self.rr_none:
             # --rr-none asked for no review by design, so an empty fleet here is
             # not "unconfigured" — the comments were fixed and the PR is ready.
@@ -5578,6 +5740,7 @@ class RoundDriver:
 
           * ``[unreviewed-head]`` — a reviewer saw an OLDER head, but a substantive
             fix landed on top that no reviewer reviewed;
+          * ``[review-still-running]`` — a review the loop asked for is in progress;
           * ``[gate-unverified]`` — the local head / boundary / GitHub review data
             could not be read, so the gate fails CLOSED;
           * ``[no-reviewer-reviewed]`` (or ``reason`` omitted) — the legacy case:
@@ -5593,6 +5756,10 @@ class RoundDriver:
         if tag == "unreviewed-head":
             _print_refusal_banner(
                 f"NOT MERGING — UNREVIEWED HEAD — PR #{self.pr}", reason)
+            return
+        if tag == "review-still-running":
+            _print_refusal_banner(
+                f"NOT MERGING — REVIEW STILL RUNNING — PR #{self.pr}", reason)
             return
         if tag == "gate-unverified":
             _print_refusal_banner(
@@ -5759,6 +5926,8 @@ class RoundDriver:
         for bot in _canonical(self._run_start_fleet):
             if bot in self.responded_ever:
                 continue  # responded at least once → not wastefully silent
+            if bot in self._status_table_seen:
+                continue  # its status table was read → installed and at work
             if self.store.is_excluded(bot):
                 continue  # quota / PR-too-large / errored — a known reason, not silence
             if bot in self._rate_limited_until:

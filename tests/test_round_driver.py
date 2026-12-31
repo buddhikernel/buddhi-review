@@ -1334,6 +1334,9 @@ def test_mixed_dismissed_substantive_and_cosmetic_is_reviewed_no_change(capsys):
     timeline = [
         (0, Comment(id="a", text="this null check is missing", source="copilot[bot]")),
         (0, Comment(id="b", text="nit: rename tmp", source="copilot[bot]")),
+        # The commit was made with the finding dismissed, so copilot is asked
+        # about it once more.
+        (90, Comment(id="c", text="No issues found.", source="copilot[bot]")),
     ]
 
     def fix(c, r):
@@ -1346,9 +1349,10 @@ def test_mixed_dismissed_substantive_and_cosmetic_is_reviewed_no_change(capsys):
         timeline, cfg=cfg, classify=classify, fix=tree.writes(fix), gh=tree,
         max_rounds=3, answer_waiter=lambda esc, **k: {},
     )
-    driver.run()
+    outcome = driver.run()
     out = capsys.readouterr().out
-    assert "copilot" in driver.reviewed_no_change
+    assert len(gh.matching("requested_reviewers")) == 2
+    assert outcome.rounds == 2
     assert "copilot" not in driver.polishing
     row1 = next(ln for ln in out.splitlines()
                 if ln.startswith("│") and " Copilot" in ln)
@@ -2226,3 +2230,49 @@ def test_rr_active_preflight_latest_message_uses_edit_time_not_post_time():
     assert outcome.rounds == 2
     assert gh.matching("git", "push")                   # round 1's fix landed …
     assert len(gh.matching("@claude review")) == 1      # … and claude IS re-summoned to verify it
+
+
+# ---------------------------------------------------------------------------
+# A reviewer's status table: waited for while it says "running", never a review
+# ---------------------------------------------------------------------------
+
+def _codex_table(created_at="2026-01-01T03:00:00+00:00"):
+    state = json.dumps({"code_review": {"status": "running", "commit_sha": HEAD_SHA}})
+    return Comment(id="table", source="chatgpt-codex-connector[bot]",
+                   text="<!-- codex-pull-request-review-summary -->\n"
+                        f"<!-- codex-review-state:v1 {state} -->",
+                   from_issue_channel=True, created_at=created_at)
+
+
+def test_a_running_review_holds_the_round_to_the_max_wait_and_credits_nobody(capsys):
+    # codex reviews on open, so nobody summons it: the PR itself asked it about
+    # the starting head.
+    cfg = {"active_reviewers": ["claude", "codex"],
+           "auto_on_open": {"claude": False, "codex": True}}
+    timeline = [(0, _codex_table()),
+                (30, Comment(id="s", text="No issues found.", source="claude[bot]",
+                             from_issue_channel=True,
+                             created_at="2026-01-01T00:00:30+00:00"))]
+    classified = []
+
+    def classify(prompt):
+        classified.append(prompt)
+        return json.dumps({"label": "SUBSTANTIVE", "reason": "t"})
+
+    driver, clock, gh = make_driver(timeline, cfg=cfg, classify=classify, max_rounds=1)
+    outcome = driver.run()
+    assert clock.t >= driver.times.max_wait_total > driver.times.idle_timeout
+    assert classified == [] and outcome.actions == []
+    assert "codex" not in driver.reviewed_ever | driver.responded_ever | driver.done
+    # At work, not missing: no setup hint and no "never responded" banner.
+    out = capsys.readouterr().out
+    assert "[reviewer-silent]" not in out and "REVIEWER SILENT" not in out
+
+
+def test_a_status_table_never_replaces_a_reviewers_sign_off_on_restart():
+    lgtm = Comment(id="ok", text="No issues found.", source="chatgpt-codex-connector[bot]",
+                   from_issue_channel=True, created_at="2026-01-01T01:00:00+00:00")
+    driver, _, _ = make_driver([(0, lgtm), (0, _codex_table())],
+                               cfg={"active_reviewers": ["codex"]})
+    driver._run_start_fleet = {"codex"}
+    assert driver._rederive_prior_approvals() == {"codex"}

@@ -89,6 +89,8 @@ def _hermetic_pr_intent(monkeypatch):
     # reactions fetch stays network-free; a reactions test either injects its own
     # fetch or sets this env in its own body.
     monkeypatch.setenv(gh_ingest.REACTIONS_JSON_ENV, "[]")
+    # Likewise the merge gate's read of the conversation comments.
+    monkeypatch.setenv(gh_ingest.ISSUE_JSON_ENV, "[]")
     # The update-availability banner (update_banner) does a cached PyPI read at the
     # /review-pr and /open-pr launch surfaces. Pin it OFF suite-wide so no test ever
     # phones home; the dedicated tests/test_update_banner.py re-enables it and injects

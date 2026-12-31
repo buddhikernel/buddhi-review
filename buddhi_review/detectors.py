@@ -60,7 +60,7 @@ import os
 import re
 import secrets
 import subprocess
-from typing import Callable, Dict, Optional, Sequence
+from typing import Callable, Dict, Optional, Sequence, Tuple
 
 try:  # PyYAML is a hard dep of the package; guard so import never explodes.
     import yaml
@@ -1438,6 +1438,71 @@ def bot_for_login(login: str) -> Optional[str]:
         if marker in low:
             return bot
     return None
+
+
+# ── Review-status tables ────────────────────────────────────────────────────
+# Codex keeps one PR comment that it edits in place while a review runs
+# ("Running" → "Completed"). The table is never a review in any state; what it
+# says is read only so a review the loop asked for is neither given up on nor
+# merged over while it runs.
+
+# At the START of the body, after blanks or byte-order marks: a finding that
+# merely quotes the marker is not the table.
+_CODEX_STATUS_MARKER_RE = re.compile(
+    r"[\s\ufeff]*" + re.escape("<!-- codex-pull-request-review-summary -->"))
+_CODEX_STATE_RE = re.compile(r"<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->", re.DOTALL)
+_CODEX_ROW_RE = re.compile(
+    r"^\|\s*📝\s*\*\*Code Review\*\*\s*\|([^|\n]*)\|([^|\n]*)\|", re.MULTILINE)
+_CODEX_RUNNING_RE = re.compile(r"🔄\s*\*\*Running\*\*")
+_CODEX_COMPLETED_RE = re.compile(r"✅\s*\*\*Completed\*\*")
+_COMMIT_CELL_RE = re.compile(r"`([0-9a-fA-F]{7,40})`")
+
+
+def codex_review_status(body: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
+    """``(status, commit)`` from Codex's review-status table, or None when ``body``
+    is not that table. The machine-readable state line wins when it carries both;
+    otherwise the visible "Code Review" row decides (``"running"`` /
+    ``"completed"``, else ``"unknown"``)."""
+    if not (isinstance(body, str) and _CODEX_STATUS_MARKER_RE.match(body)):
+        return None
+    line = _CODEX_STATE_RE.search(body)
+    if line:
+        try:
+            review = json.loads(line.group(1)).get("code_review")
+        except ValueError:
+            review = None
+        if isinstance(review, dict):
+            status, sha = review.get("status"), review.get("commit_sha")
+            if isinstance(status, str) and status and isinstance(sha, str) and sha:
+                return status, sha
+    row = _CODEX_ROW_RE.search(body)
+    cell, commit = row.groups() if row else ("", "")
+    sha = _COMMIT_CELL_RE.search(commit)
+    status = ("running" if _CODEX_RUNNING_RE.search(cell)
+              else "completed" if _CODEX_COMPLETED_RE.search(cell) else "unknown")
+    return status, sha.group(1) if sha else None
+
+
+# The reviewers that publish a status table; another one is one more entry.
+STATUS_TABLE_READERS: Dict[str, Callable[[Optional[str]], Optional[Tuple[str, Optional[str]]]]] = {
+    "codex": codex_review_status,
+}
+
+
+# The reviewers' own accounts, without the "[bot]" suffix. Matched whole, not by
+# :func:`bot_for_login`'s substring: a table can hold a merge, so a login that
+# merely contains a reviewer's name must not post one.
+_STATUS_TABLE_LOGINS = {"chatgpt-codex-connector": "codex"}
+
+
+def review_status(login: str, body: Optional[str]) -> Optional[Tuple[str, str, Optional[str]]]:
+    """``(bot, status, commit)`` when ``body`` is a reviewer's own status table,
+    read only from that reviewer's own account (letter case ignored). None for
+    anything else: a table posted by any other account is an ordinary comment."""
+    bot = _STATUS_TABLE_LOGINS.get((login or "").lower().removesuffix("[bot]"))
+    reader = STATUS_TABLE_READERS.get(bot)
+    state = reader(body) if reader else None
+    return (bot, *state) if state else None
 
 
 def is_placeholder_review_body(body: Optional[str]) -> bool:
