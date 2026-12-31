@@ -556,7 +556,7 @@ def test_entitlement_scanner_catches_logic_not_docs():
 
 
 @pytest.mark.parametrize("entry", sorted(g.ENTITLEMENT_ENTRIES))
-def test_entitlement_scanner_reports_every_shipped_check_symbol(entry, monkeypatch):
+def test_default_scanner_reports_each_shipped_check_symbol(entry, monkeypatch):
     """Behaviour, one shipped entry at a time, on the default path: with no ``rules``
     argument the scanner uses the shipped table, so a text that hashes to an entry is
     reported (alone, and inside longer code). The table is fingerprinted above; this

@@ -1,16 +1,16 @@
 """The interactive setup wizard — ``python3 -m buddhi_review setup``.
 
-Walks the user through the free configuration surface and writes
+Walks the user through the configuration surface and writes
 ``~/.config/buddhi/config.yaml`` (the path :mod:`buddhi_review.config`
 reads). The ordered flow mirrors the reference wizard:
 
-  1. Tooling doctor      — Claude CLI, ``gh`` ≥ 2.87 + auth, reachable model tiers
+  1. Tooling doctor      — Claude CLI, ``gh`` ≥ 2.87 + auth, reachable Claude models
   2. Plan selection      — drives ``plan_profiles.yml`` role→model resolution
   3. Repo binding        — infer ``owner/repo`` + toplevel from ``git remote``
   4. Reviewer fleet      — multi-select + validate each + capture ``auto_on_open``
   5. Summary + done      — read-back + the launch hint
 
-Only the free keys are persisted: ``plan``, ``repo``, ``cwd``,
+Only these keys are persisted: ``plan``, ``repo``, ``cwd``,
 ``active_reviewers``, ``auto_on_open``, ``notifications: console``. A shell-rc
 secret (the Copilot ``GH_TOKEN`` escape hatch) is written via
 :mod:`buddhi_review.shell_env`, never into config. The Claude reviewer path can
@@ -664,7 +664,7 @@ def gh_version_ok(version_str: str) -> Tuple[Optional[Tuple[int, int]], bool]:
 
 
 def recommend_plan(tiers: Dict[str, bool]) -> str:
-    """Recommend a plan from the reachable model tiers: Opus → ``max-5x``;
+    """Recommend a plan from the reachable Claude models: Opus → ``max-5x``;
     Sonnet only → ``pro``; neither → the default plan."""
     if tiers.get("opus"):
         return "max-5x" if "max-5x" in plan_profile.known_plans() else config.DEFAULT_PLAN
@@ -746,8 +746,8 @@ def _current_branch(cwd: Optional[str], *, run) -> Optional[str]:
 
 def build_config(plan: str, repo: Optional[str], cwd: Optional[str],
                  active_reviewers: Sequence[str], auto_on_open: Dict[str, bool]) -> Dict[str, Any]:
-    """The free config dict — ONLY the free keys. No budget / monitoring / push-channel
-    key is ever emitted (those live nowhere in the free config)."""
+    """The config dict — only the keys listed below. No budget, monitoring or
+    push-channel key is ever written."""
     cfg: Dict[str, Any] = {
         "plan": plan,
         "active_reviewers": list(active_reviewers),
@@ -2977,7 +2977,7 @@ def run(*, argv: Optional[Sequence[str]] = None, config_path: Optional[Path] = N
         getpass_fn: Optional[Callable] = None, spawn_command: Optional[Callable] = None,
         input_fn: Callable = input, stream=None) -> int:
     """Run the full wizard. Every external effect is injectable for testing. Writes
-    the free config and returns an exit code (0 on success)."""
+    the config and returns an exit code (0 on success)."""
     stream = stream or sys.stdout
     run = run or _default_run
     which = which or shutil.which
