@@ -21,6 +21,13 @@ title: Changelog
 
 * **install:** the manual skill install copies files rather than linking them, so upgrading the package does not refresh `~/.claude/skills/`. README + GETTING_STARTED now tell you to re-run the `cp -R` block after every `pip install -U buddhi-review` — required to pick up this release's new skill text.
 
+## [0.10.2](https://github.com/buddhikernel/buddhi-review/compare/v0.10.1...v0.10.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **loop:** wait for the review a merge depends on ([#139](https://github.com/buddhikernel/buddhi-review/issues/139)) ([73e3c38](https://github.com/buddhikernel/buddhi-review/commit/73e3c385cec09e57eac1c9e647cca3dd3eb3e42f))
+
 ## [0.10.1](https://github.com/buddhikernel/buddhi-review/compare/v0.10.0...v0.10.1) (2026-12-20)
 
 
