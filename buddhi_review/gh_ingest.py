@@ -43,6 +43,7 @@ THREADS_JSON_ENV = "BUDDHI_REVIEW_THREADS_JSON"
 # Comment objects drop the commit ids the gate needs.
 REVIEWS_JSON_ENV = "BUDDHI_REVIEW_REVIEWS_JSON"
 INLINE_JSON_ENV = "BUDDHI_REVIEW_INLINE_JSON"
+ISSUE_JSON_ENV = "BUDDHI_REVIEW_ISSUE_JSON"
 _GH_TIMEOUT = 60
 
 
@@ -434,6 +435,21 @@ def fetch_inline_comments(
     then BLOCKS, fail-closed); ``[]`` when the PR has no inline comments. Seamed on
     ``BUDDHI_REVIEW_INLINE_JSON``."""
     return _fetch_raw_dicts(INLINE_JSON_ENV, "repos/{repo}/pulls/{pr}/comments",
+                            pr, repo, cwd, run)
+
+
+def fetch_issue_comments(
+    pr: str,
+    *,
+    repo: Optional[str] = None,
+    cwd: Optional[str] = None,
+    run: Callable[..., "subprocess.CompletedProcess[str]"] = _default_run,
+) -> Optional[List[dict]]:
+    """The PR's conversation comments (``issues/<pr>/comments``) as RAW dicts, read
+    by the merge gate for a reviewer's status table. ``None`` on any gh failure
+    (the gate then BLOCKS); ``[]`` when there are none. Seamed on
+    ``BUDDHI_REVIEW_ISSUE_JSON``."""
+    return _fetch_raw_dicts(ISSUE_JSON_ENV, "repos/{repo}/issues/{pr}/comments",
                             pr, repo, cwd, run)
 
 

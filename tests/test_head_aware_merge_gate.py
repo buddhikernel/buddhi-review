@@ -353,6 +353,56 @@ def test_name_based_reviewed_ever_never_grants_a_pass():
 
 
 # ===========================================================================
+# 5b. No merge over a review the loop asked for that is still running
+# ===========================================================================
+
+def _status_table(sha, *, login="chatgpt-codex-connector[bot]", status="running"):
+    state = json.dumps({"code_review": {"status": status, "commit_sha": sha}})
+    return {"user": {"login": login},
+            "body": "<!-- codex-pull-request-review-summary -->\n"
+                    f"<!-- codex-review-state:v1 {state} -->"}
+
+
+@pytest.mark.parametrize("heads,table,waited,merged,said", [
+    # a peer reviewed the head; codex's asked review of it is running
+    (["c1"], _status_table("c1"), 0, False, "[review-still-running] codex's review of commit c1"),
+    # asked about the fix (c1), then a cosmetic push (c2) on top
+    (["c1", "c2"], _status_table("c1"), 0, False, "[review-still-running]"),
+    # the one timed exception: the full wait has passed and a peer reviewed
+    (["c1"], _status_table("c1"), 1800, True, "codex did not respond"),
+    # a commit nobody asked about, and another login's copy, hold nothing
+    (["c1"], _status_table("c0"), 0, True, ""),
+    (["c1"], _status_table("c1", login="someone"), 0, True, ""),
+    (["c1"], _status_table("c1", login="my-codex-fan"), 0, True, ""),
+    # the comments cannot be read
+    (["c1"], None, 0, False, "GATE UNVERIFIED"),
+])
+def test_no_merge_over_an_asked_review_in_progress(heads, table, waited, merged, said, capsys):
+    driver, gh = _gate_driver(
+        fleet={"claude", "codex"}, reviewed_ever={"claude"}, rev_parse_seq=heads,
+        last_substantive="c1", reviews=[_review("claude", "c1")])
+    driver.issue_fetch = lambda pr, repo=None, cwd=None: None if table is None else [table]
+    assert driver._request_review("codex")      # asked about the head at this moment
+    driver.clock.t += waited
+    assert _merged(driver) is merged
+    assert said in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("body,expected", [
+    ("| 📝 **Code Review** | 🔄 **Running** | `abc1234` | |", ("running", "abc1234")),
+    ("| 📝 **Code Review** | ✅ **Completed** | `abc1234` | |", ("completed", "abc1234")),
+    ("| 📝 **Code Review** | queued | `abc1234` | |", ("unknown", "abc1234")),
+])
+def test_status_table_row_is_read_when_there_is_no_state_line(body, expected):
+    table = "\ufeff\n<!-- codex-pull-request-review-summary -->\n" + body
+    assert detectors.codex_review_status(table) == expected
+    assert detectors.codex_review_status("a finding quoting " + table.lstrip("\ufeff\n")) is None
+    # posted as a review object, the table still credits no commit
+    assert _genuine_review_shas_by_bot(
+        [_review("chatgpt-codex-connector", "c1", body=table)], []) == {}
+
+
+# ===========================================================================
 # 6. --rr-none / zero fleet lifts the block
 # ===========================================================================
 
