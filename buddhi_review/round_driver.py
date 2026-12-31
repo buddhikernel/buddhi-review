@@ -84,7 +84,7 @@ from buddhi_review import (
 from buddhi_review.actuators import ActionResult, FixDispatch, act_on_result
 from buddhi_review.actuators import _commented_line_from_hunk
 from buddhi_review.adapter import ReviewAdapter
-from buddhi_review.classify import DISCARD_LABELS
+from buddhi_review.classify import DISCARD_LABELS, REWRITE_LABELS
 from buddhi_review.config import (
     active_reviewers, auto_on_open, has_global_default, label_gated_ci,
     load_config, repo_entry,
@@ -4838,8 +4838,18 @@ class RoundDriver:
             if moved == "handback":
                 return self._handback("needs-human", round_no, rebase_skip=True)
             head_carried = moved == "carry"
+            # The cosmetic exemption also needs that no code fixer ran this round
+            # for a finding labelled other than COSMETIC, whatever became of it: a
+            # commit made while such a finding was dismissed, rejected or left
+            # unfixed is reviewed like a fix for it. The commit is still the loop's
+            # own (noted above); only the boundary moves.
+            left_unfixed = committed_changes and not carried_residue and any(
+                a.disposition == "fix" and a.final not in ("fixed", "deferred")
+                and r.classification.label != "COSMETIC"
+                and r.classification.label not in REWRITE_LABELS
+                for r, a in zip(results, round_actions))
             reask: Set[str] = set()
-            if carried_residue or head_carried:
+            if carried_residue or left_unfixed or head_carried:
                 if not self.expected_bots():
                     spoke = {detectors.bot_for_login(c.source) for c in actionable}
                     reask = self._fallback_candidates() & spoke
@@ -4852,6 +4862,10 @@ class RoundDriver:
                              "on disk")
                           + " — no reviewer has seen them, so this head needs its own "
                             "review"
+                          + (f"; re-asking {', '.join(sorted(reask))}" if reask else ""))
+                elif left_unfixed:
+                    print("[round] this round's commit was made while a real finding "
+                          "was dismissed or left unfixed, so it needs a review"
                           + (f"; re-asking {', '.join(sorted(reask))}" if reask else ""))
                 elif reask:
                     print(f"[round] re-asking {', '.join(sorted(reask))}")
@@ -4867,11 +4881,13 @@ class RoundDriver:
             # ── Substantive-progress gate ─────────────────────────────────────
             # Request another review round ONLY when this round produced real
             # substantive progress: at least one SUBSTANTIVE-labeled comment whose
-            # fix actually LANDED (final == "fixed") AND changed files. A cosmetic
-            # / PR-description / outdated / invalid-only round — or a substantive
-            # comment the fixer skipped, or a substantive fix that changed nothing
-            # — is a clean finish: the applied fixes were committed above, so exit
-            # clean without re-summoning anyone. (A verify-REJECT does NOT reach
+            # fix actually LANDED (final == "fixed") AND changed files — or when it
+            # pushed a commit while a code fixer had run for a real finding and not
+            # fixed it (``left_unfixed`` above). A cosmetic / PR-description /
+            # outdated / invalid-only round — or a substantive comment the fixer
+            # skipped with nothing pushed, or a substantive fix that changed
+            # nothing — is a clean finish: the applied fixes were committed above,
+            # so exit clean without re-summoning anyone. (A verify-REJECT does NOT reach
             # here as a clean finish: it escalated at the round-level gate above,
             # so an unanswered/stop REJECT already handed back or stopped the run.)
             # The file-change check reads the commit result when pushing
@@ -4908,12 +4924,12 @@ class RoundDriver:
             )
             take_substantive_round = (round_substantive and (
                 committed_changes or self._worktree_has_changes())) or carried_residue \
-                or head_carried
+                or left_unfixed or head_carried
             if take_substantive_round:
                 # F2: this round pushed a SUBSTANTIVE fix, or a commit that carried
-                # content no fixer of the round wrote, or the head holds a commit
-                # the loop did not make — the head
-                # now carries commits no reviewer has seen. Advance the head-aware
+                # content no fixer of the round wrote, or a commit made while a real
+                # finding went unfixed, or the head holds a commit the loop did not
+                # make — the head now carries commits no reviewer has seen. Advance the head-aware
                 # boundary so the gate requires a review at/after this head; only a
                 # cosmetic-only tail after it may ride an earlier reviewed head. Read
                 # from LOCAL git (None on failure → the gate blocks, fail-closed).

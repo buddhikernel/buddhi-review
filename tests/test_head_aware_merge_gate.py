@@ -1246,10 +1246,19 @@ def test_a_dismissed_round_one_finding_does_not_hide_a_round_two_substantive_fix
     assert gh.matching("gh", "merge", "--squash") == []
 
 
-def test_a_dismissed_substantive_finding_beside_a_cosmetic_fix_merges_on_the_existing_review():
-    # Only an APPLIED substantive fix moves the boundary. A SUBSTANTIVE finding the
-    # fixer dismissed, plus a pushed COSMETIC nit, is a cosmetic-only round.
-    gh, clock = MainlineGh(), FakeClock()
+@pytest.mark.parametrize("max_rounds", [3, 1])
+def test_a_commit_made_while_a_substantive_finding_was_dismissed_needs_a_review(
+        max_rounds, capsys):
+    # A SUBSTANTIVE finding the fixer dismissed, plus a pushed COSMETIC nit, is not
+    # a cosmetic-only round: the boundary follows the commit, claude is asked once
+    # more while a round remains, and with no review of H1 nothing merges.
+    class ListingGh(MainlineGh):
+        # Names the pushed commit, so one the loop left unrecorded reads as foreign.
+        def __call__(self, argv, *, cwd=None, timeout=None):
+            if list(argv)[:3] == ["git", "rev-list", "H0..H1"]:
+                return _CP(0, "H1\n")
+            return super().__call__(argv, cwd=cwd, timeout=timeout)
+    gh, clock = ListingGh(), FakeClock()
     f1 = Comment(id="f1", text="this null check is missing", source="claude[bot]",
                  path="x.py", diff_hunk="@@ -1 +1 @@", created_at="2026-01-01T00:30:00+00:00")
     n1 = Comment(id="n1", text="nit: rename tmp", source="claude[bot]",
@@ -1260,17 +1269,21 @@ def test_a_dismissed_substantive_finding_beside_a_cosmetic_fix_merges_on_the_exi
             return FixOutcome(status="skipped", detail="SKIP: the cited path is unreachable")
         return FixOutcome(status="applied")
     driver = _content_round_driver(label="SUBSTANTIVE", timeline=[(0, f1), (0, n1)],
-                                   gh=gh, clock=clock, fix=fix)
+                                   gh=gh, clock=clock, fix=fix, max_rounds=max_rounds)
     outcome = driver.run()
+    out = capsys.readouterr().out
     assert gh.head == "H1"
-    assert driver._last_substantive_head == "H0"
-    assert "claude" in driver.reviewed_no_change
-    assert outcome.rounds == 1
-    assert outcome.merged is True
-    assert _pinned(gh) == ["H1"]
+    assert driver._last_substantive_head == "H1"
+    assert len(gh.matching("@claude review")) == min(max_rounds, 2)
+    assert outcome.merged is False
+    assert gh.matching("gh", "merge", "--squash") == []
+    assert out.count("made while a real finding was dismissed") == 1
+    assert "did not make itself" not in out
+    assert "no reviewer has seen" not in out and "none of them has seen" not in out
 
 
-def test_an_unreadable_head_after_a_substantive_push_blocks_the_merge(capsys):
+@pytest.mark.parametrize("dismissed", [False, True])
+def test_an_unreadable_head_after_a_substantive_push_blocks_the_merge(dismissed, capsys):
     # The round-end boundary read fails (git rev-parse errors right after the push):
     # the boundary is None and the gate must block [gate-unverified] — never fall
     # back to an older head whose review would then cover the pushed commit.
@@ -1287,8 +1300,19 @@ def test_an_unreadable_head_after_a_substantive_push_blocks_the_merge(capsys):
                 return _CP(128, "")
             return super().__call__(argv, cwd=cwd, timeout=timeout)
     gh, clock = BlipGh(), FakeClock()
-    driver = _content_round_driver(label="SUBSTANTIVE", timeline=[(0, _FINDING)],
-                                   gh=gh, clock=clock, max_rounds=3)
+    # ``dismissed``: the finding is dismissed and the pushed commit is a cosmetic
+    # nit's, which moves the boundary all the same.
+    nit = Comment(id="n1", text="nit: rename tmp", source="claude[bot]",
+                  path="x.py", diff_hunk="@@ -2 +2 @@",
+                  created_at="2026-01-01T00:30:00+00:00")
+
+    def fix(c, r):
+        if dismissed and c.id == "f1":
+            return FixOutcome(status="skipped", detail="SKIP: unreachable")
+        return FixOutcome(status="applied")
+    timeline = [(0, _FINDING)] + ([(0, nit)] if dismissed else [])
+    driver = _content_round_driver(label="SUBSTANTIVE", timeline=timeline,
+                                   gh=gh, clock=clock, max_rounds=3, fix=fix)
     # The check of the pushed commit against the fixers' output, and the check of
     # the head for commits the loop did not make, read HEAD too and come first; the
     # blip is aimed past them, at the boundary read.
@@ -1364,13 +1388,14 @@ def test_an_unreadable_round_start_status_counts_as_dirty():
     assert outcome.merged is False
 
 
-def test_a_dirty_start_round_that_commits_nothing_neither_moves_the_boundary_nor_asks_again():
+@pytest.mark.parametrize("label", ["COSMETIC", "SUBSTANTIVE"])
+def test_a_dirty_start_round_that_commits_nothing_neither_moves_the_boundary_nor_asks_again(label):
     # The tree is dirty at round start, but the fixer reports the finding already
     # handled and nothing is committed. Nothing new reached the PR, so the boundary
     # stays at H0, nobody is re-asked, and the unchanged head merges on its review.
     gh, clock = MainlineGh(), FakeClock()
     driver = _content_round_driver(
-        label="COSMETIC", timeline=[(0, _FINDING)], gh=gh, clock=clock,
+        label=label, timeline=[(0, _FINDING)], gh=gh, clock=clock,
         fresh_tree=False,
         fix=lambda c, r: FixOutcome(status="skipped", detail="SKIP: already fixed"))
     outcome = driver.run()

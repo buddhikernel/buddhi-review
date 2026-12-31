@@ -1334,6 +1334,9 @@ def test_mixed_dismissed_substantive_and_cosmetic_is_reviewed_no_change(capsys):
     timeline = [
         (0, Comment(id="a", text="this null check is missing", source="copilot[bot]")),
         (0, Comment(id="b", text="nit: rename tmp", source="copilot[bot]")),
+        # The commit was made with the finding dismissed, so copilot is asked
+        # about it once more.
+        (90, Comment(id="c", text="No issues found.", source="copilot[bot]")),
     ]
 
     def fix(c, r):
@@ -1346,9 +1349,10 @@ def test_mixed_dismissed_substantive_and_cosmetic_is_reviewed_no_change(capsys):
         timeline, cfg=cfg, classify=classify, fix=tree.writes(fix), gh=tree,
         max_rounds=3, answer_waiter=lambda esc, **k: {},
     )
-    driver.run()
+    outcome = driver.run()
     out = capsys.readouterr().out
-    assert "copilot" in driver.reviewed_no_change
+    assert len(gh.matching("requested_reviewers")) == 2
+    assert outcome.rounds == 2
     assert "copilot" not in driver.polishing
     row1 = next(ln for ln in out.splitlines()
                 if ln.startswith("│") and " Copilot" in ln)

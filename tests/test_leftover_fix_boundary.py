@@ -298,6 +298,12 @@ def test_the_same_cosmetic_run_on_a_cleaned_tree_merges_on_the_existing_review(
     git(world.repo, "reset", "-q", "--hard", "HEAD")   # the operator discards the leftover
     assert not world.dirty()
     asked_before = len(world.summons)
+    # The old finding reads as cosmetic here: a real finding the fixer does not fix
+    # takes the exemption away from the round's commit. An --rr-active run that is
+    # still waiting for the nit keeps it real — that is what makes it ask again, and
+    # the nit's round then holds no other finding.
+    if (mode, nit) != ("rr-active", "fresh"):
+        reviewer.script[0][1].text = "[cosmetic] the null check in engine is missing"
 
     driver, outcome, start = _cosmetic_run(world, reviewer, mode, nit)
 
@@ -308,7 +314,7 @@ def test_the_same_cosmetic_run_on_a_cleaned_tree_merges_on_the_existing_review(
     if mode != "rr-active":
         # Nobody is asked to look at the cosmetic commit: the only summon is a plain
         # launch's round-1 summon of the head it started on. (An --rr-active restart
-        # re-asks for its own reason: the old finding reported already fixed.)
+        # may re-ask for its own reason: the old finding reported already fixed.)
         assert world.remote_tip() not in world.summons
         assert world.summons[asked_before:] == ([start] if mode == "plain" else [])
 
